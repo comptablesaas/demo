@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Vehicles · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- FOL-12 · spec: product/docs/I. Comptabilite/1. Gestion du dossier/8. Vehicules.md -->
+<body data-page="vehicles">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 330px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a vehicle to open it</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter vehicles">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Registration, vehicle or driver" aria-label="Search vehicles" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Kind</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-kind" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-kind" value="Passenger" /><span>Passenger cars</span></label>
+        <label class="opt"><input type="radio" name="f-kind" value="Utility" /><span>Utility vehicles</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Only above the ceiling</span><input type="checkbox" role="switch" id="f-over" /></label>
+      <label class="fp-switch"><span>Sold or scrapped vehicles</span><input type="checkbox" role="switch" id="f-old" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const VH = ACC.vehicles, R = ACC.carRules, YEAR = R.year;
+
+    /** Depreciation of the fiscal year, straight line at 20 % from the month of acquisition, and the part above the ceiling. */
+    function calc(v) {
+      const [d, m, y] = v.acquired.split("/").map(Number);
+      const annual = v.priceTtc * R.rate;
+      const monthsBefore = Math.max(0, (YEAR - y) * 12 - (m - 1));            // depreciated before this year
+      const monthsNow = YEAR < y ? 0 : YEAR === y ? 12 - (m - 1) : 12;
+      const before = Math.min(v.priceTtc, (annual * monthsBefore) / 12);
+      const thisYear = Math.min((annual * monthsNow) / 12, v.priceTtc - before);
+      const capped = v.kind === "Passenger" && v.priceTtc > R.ceilingTtc;
+      const share = capped ? (v.priceTtc - R.ceilingTtc) / v.priceTtc : 0;
+      return { annual, before, thisYear, capped, nonDeductible: Math.round(thisYear * share * 100) / 100, deductible: thisYear * (1 - share), net: v.priceTtc - before - thisYear };
+    }
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Folder management › Configuration", title: "Vehicles",
+      sub: "the company's vehicles and the depreciation the tax rules don't allow",
+      actions: `<button class="btn primary" id="add-btn">${icon("plus")} New vehicle</button>`,
+    });
+
+    const active = VH.filter((v) => v.active), C = active.map(calc);
+    const sum = (k) => C.reduce((t, c) => t + c[k], 0);
+    $("kpis").innerHTML = `
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("layers")}</span><span><span class="v">${active.length}</span><span class="l" style="display:block">vehicles in use</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("calc")}</span><span><span class="v mono">${mad(sum("thisYear"))}</span><span class="l" style="display:block">depreciation ${YEAR}</span></span></div>
+      <div class="kpi" id="k-over"><span class="ico warn">${icon("alert")}</span><span><span class="v mono">${mad(sum("nonDeductible"))}</span><span class="l" style="display:block">not deductible in ${YEAR} · add back on the tax return</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("info")}</span><span><span class="v mono">${mad(R.ceilingTtc)}</span><span class="l" style="display:block">ceiling incl. VAT for passenger cars, at ${R.rate * 100} % a year</span></span></div>`;
+    $("k-over").onclick = () => { $("f-over").checked = true; draw(); };
+
+    const dash = `<span class="faint">—</span>`;
+    const grid = makeGrid($("grid"), {
+      key: (v) => v.reg, sort: "acquired", dir: -1, totals: true,
+      rowClass: (v) => (v.active ? "" : "inactive"), onOpen: (v) => openVehicle(v), empty: "No vehicle matches these filters.",
+      columns: [
+        { key: "reg", label: "Registration", cls: "mono" },
+        { key: "label", label: "Vehicle", render: (v) => `${v.label}${v.active ? "" : ` <span class="badge outline">Sold</span>`}<span class="sub-line">${v.fuel}${v.driver ? ` · ${v.driver}` : ""}</span>` },
+        { key: "kind", label: "Kind", render: (v) => (v.kind === "Passenger" ? "Passenger car" : "Utility") },
+        { key: "acquired", label: "Acquired", sort: (v) => v.acquired.split("/").reverse().join("") },
+        { key: "priceTtc", label: "Cost incl. VAT", num: true, render: (v) => mad(v.priceTtc), total: (rs) => mad(rs.reduce((t, v) => t + v.priceTtc, 0)) },
+        { key: "dep", label: `Depreciation ${YEAR}`, num: true, sort: (v) => calc(v).thisYear, render: (v) => mad(calc(v).thisYear), total: (rs) => mad(rs.reduce((t, v) => t + calc(v).thisYear, 0)) },
+        { key: "nd", label: "Not deductible", num: true, sort: (v) => calc(v).nonDeductible, title: "Depreciation on the part of the cost above the ceiling",
+          render: (v) => (calc(v).nonDeductible ? `<span class="neg">${mad(calc(v).nonDeductible)}</span>` : dash), total: (rs) => mad(rs.reduce((t, v) => t + calc(v).nonDeductible, 0)) },
+        { key: "net", label: "Net book value", num: true, sort: (v) => calc(v).net, render: (v) => mad(calc(v).net) },
+        { key: "asset", label: "Fixed asset", cls: "mono", render: (v) => (v.asset ? `<a href="#" data-demo="Opening fixed asset ${v.asset} (the fixed assets page is next).">${v.asset}</a>` : dash) },
+      ],
+    });
+
+    function draw() {
+      const q = ($("fq").value || "").toLowerCase(), kind = chipValue("f-kind");
+      const rows = VH.filter((v) => (v.active || $("f-old").checked) && (!kind || v.kind === kind) && (!$("f-over").checked || calc(v).capped)
+        && (!q || `${v.reg} ${v.label} ${v.driver}`.toLowerCase().includes(q)));
+      const list = grid.render(rows);
+      $("count").textContent = `${list.length} of ${VH.length} vehicles shown · fiscal year ${YEAR}`;
+      const used = !!q + !!kind + $("f-over").checked + $("f-old").checked;
+      setFilterState({ count: used, shown: `${list.length} of ${VH.length} vehicles shown`, onClear: () => {
+        $("fq").value = ""; chipReset("f-kind"); $("f-over").checked = $("f-old").checked = false; draw();
+      } });
+    }
+
+    // ---------------------------------------------------------------- one vehicle
+    function openVehicle(v) {
+      const isNew = !v;
+      v = v || { reg: "", label: "", kind: "Passenger", fuel: "Diesel", acquired: "", priceTtc: 0, asset: "", driver: "", active: true };
+      const d = showDrawer(`
+        <div class="form-head">
+          <span class="folder-badge">${icon("layers")}</span>
+          <div class="ttl"><h2>${isNew ? "New vehicle" : v.label}</h2><div class="muted mono">${isNew ? "" : v.reg}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button>
+        </div>
+        <div class="body">
+          <div class="section"><div class="grid-2">
+            <div class="field"><label>Registration <span class="req">*</span></label><input class="input mono" value="${v.reg}" placeholder="12345-A-6" /><div class="hint">Number, letter, region code.</div></div>
+            <div class="field"><label>Vehicle <span class="req">*</span></label><input class="input" value="${v.label}" placeholder="Make and model" /></div>
+            <div class="field"><label for="v-kind">Kind</label><select class="input" id="v-kind"><option value="Passenger" ${v.kind === "Passenger" ? "selected" : ""}>Passenger car</option><option value="Utility" ${v.kind === "Utility" ? "selected" : ""}>Utility vehicle</option></select>
+              <div class="hint">The ceiling only applies to passenger cars.</div></div>
+            <div class="field"><label>Fuel</label><select class="input">${["Diesel", "Petrol", "Hybrid", "Electric"].map((f) => `<option ${f === v.fuel ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+            <div class="field"><label>Acquired on</label><input class="input mono" value="${v.acquired}" placeholder="dd/mm/yyyy" /></div>
+            <div class="field"><label for="v-price">Cost incl. VAT (MAD)</label><input class="input mono" id="v-price" value="${v.priceTtc || ""}" inputmode="decimal" /><div class="hint">VAT on a passenger car can't be recovered, so the cost includes it.</div></div>
+            <div class="field"><label>Usual driver</label><input class="input" value="${v.driver}" list="v-drivers" /><datalist id="v-drivers">${ACC.beneficiaries.filter((b) => b.first).map((b) => `<option>${b.first} ${b.last}</option>`).join("")}</datalist></div>
+            <div class="field"><label>Fixed asset</label><input class="input mono" value="${v.asset}" placeholder="IMM-…" /><div class="hint">Its depreciation comes from the fixed asset.</div></div>
+          </div></div>
+          <div class="section"><div class="section-title"><h3>Fiscal year ${YEAR}</h3></div><div id="v-calc"></div></div>
+        </div>
+        <div class="form-foot">
+          ${isNew ? "" : v.active ? `<button class="btn" data-demo="Recorded as sold (demo). The disposal is entered with the fixed asset.">Sold or scrapped</button>` : ""}
+          <span class="grow"></span>
+          <button class="btn" data-close>Cancel</button>
+          <button class="btn primary" data-demo="${isNew ? "Created" : "Saved"} (demo: nothing is saved)." data-close>${isNew ? "Create" : "Save"}</button>
+        </div>`);
+      const kind = d.querySelector("#v-kind"), price = d.querySelector("#v-price");
+      const upd = () => {
+        const x = { ...v, kind: kind.value, priceTtc: +price.value || 0, acquired: v.acquired || `01/01/${YEAR}` }, c = calc(x);
+        const row = (l, val, cls = "") => `<tr><td>${l}</td><td class="num mono ${cls}">${val}</td></tr>`;
+        d.querySelector("#v-calc").innerHTML = `<table class="data" style="border:1px solid var(--border);border-radius:8px">
+          ${row("Yearly depreciation (20 %)", mad(c.annual))}
+          ${row(`Depreciation in ${YEAR}`, mad(c.thisYear))}
+          ${row("Of which deductible", mad(c.deductible))}
+          ${row("Of which not deductible", mad(c.nonDeductible), c.nonDeductible ? "neg" : "")}
+          ${row(`Net book value at 31/12/${YEAR}`, mad(c.net))}</table>
+          <div class="notice ${c.capped ? "warn" : "ok"}" style="margin-top:10px">${icon(c.capped ? "alert" : "check")}<span>${c.capped
+            ? `The cost is above ${mad(R.ceilingTtc)} MAD incl. VAT. The depreciation on the remaining ${mad(x.priceTtc - R.ceilingTtc)} MAD (${(((x.priceTtc - R.ceilingTtc) / x.priceTtc) * 100).toFixed(1)} %) is added back on the corporate tax return.`
+            : x.kind === "Utility" ? "A utility vehicle has no ceiling: all its depreciation is deductible." : "The cost is within the ceiling: all the depreciation is deductible."}</span></div>`;
+      };
+      kind.onchange = upd; price.oninput = upd; upd();
+    }
+
+    $("add-btn").onclick = () => openVehicle(null);
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-kind"], #f-over, #f-old').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

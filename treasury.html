@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Treasury dashboard · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- TRE-03 · spec: product/docs/II. Gestion/4. Tresorerie/1. Tableau de bord.md -->
+<body data-page="treasury">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice warn" id="fresh" style="margin-bottom:12px"></div>
+    <div class="tr-layout">
+      <section class="card"><div class="card-head"><b>Money in</b></div><div class="tr-list" id="in"></div></section>
+      <section class="card"><div class="card-head"><b>Money out</b></div><div class="tr-list" id="out"></div></section>
+      <aside class="card tr-sum" id="sum"></aside>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Forecast settings">
+    <section class="fp-sec">
+      <h3>Look ahead</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-h" value="7" checked /><span>7 days</span></label>
+        <label class="opt"><input type="radio" name="f-h" value="30" /><span>30 days</span></label>
+        <label class="opt"><input type="radio" name="f-h" value="60" /><span>60 days</span></label>
+      </div>
+      <div class="fp-hint">Items due up to that date count; untick a line to leave it out.</div>
+    </section>
+    <section class="fp-sec">
+      <h3>Customers who pay late</h3>
+      <label class="fp-switch"><span>Count invoices overdue by more than 60 days</span><input type="checkbox" role="switch" id="f-old" /></label>
+      <div class="fp-hint">Off by default: money that late may not come in soon.</div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TODAY = LEDGER.TODAY, TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const day = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const ALL = LEDGER.lines({ drafts: true });
+    const bal = (acc) => r2(ALL.filter((l) => l.account === acc).reduce((t, l) => t + l.debit - l.credit, 0));
+    const off = new Set(["overdraft"]);   // lines the user unticked (or off by default)
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Treasury", title: `Treasury dashboard <span class="later-tag">After V1</span>`, sub: "money available now, and what comes in and goes out soon",
+      actions: `<button class="btn" id="save-btn">${icon("check")} Save this estimate</button><button class="btn" data-demo="Shared with the client in the app (planned, demo).">${icon("mobile")} Show to the client</button>` });
+    const lastSt = LEDGER.entries.filter((e) => e.journal === "BQ1").pop();
+    $("fresh").innerHTML = `${icon("info")}<div>Built from the books, not from the bank: the bank balance is the one on the last statement posted, <b>${lastSt.ref} to 15/12/2026</b> (still a draft). Moroccan banks offer no automatic feed, so the estimate is as fresh as the last statement.</div>`;
+
+    // what a third party still owes or is owed, oldest invoices paid first, with each part's due date
+    function openParts(kind) {
+      const ctrl = kind === "C" ? "34210000" : "44110000", sign = kind === "C" ? 1 : -1, out = [];
+      ACC.thirdParties.filter((t) => t.types.includes(kind)).forEach((t) => {
+        const ls = ALL.filter((l) => l.tp === t.key && l.account === ctrl);
+        let left = r2(sign * ls.reduce((s, l) => s + l.debit - l.credit, 0));
+        if (left <= 0) return;
+        ls.filter((l) => (sign > 0 ? l.debit : l.credit) && l.due).sort((a, b) => b.entry.date - a.entry.date).forEach((l) => {
+          if (left <= 0.005) return;
+          const a = Math.min(left, l.debit + l.credit); left = r2(left - a);
+          out.push({ tp: t, amount: a, due: l.due, ref: l.entry.ref });
+        });
+      });
+      return out;
+    }
+
+    function model(h) {
+      const end = day(TODAY, h), old = $("f-old").checked;
+      const bucket = (parts, from, to) => parts.filter((p) => p.due >= from && p.due <= to);
+      const sum = (ps) => r2(ps.reduce((t, p) => t + p.amount, 0));
+      const who = (ps) => { const m = {}; ps.forEach((p) => (m[p.tp.name] = (m[p.tp.name] || 0) + p.amount)); return Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, v]) => `${n.replace(/ (SARL|SA|GmbH)$/, "")} ${mad(v, { dec: 0 })}`).join(" · "); };
+      const C = openParts("C"), S = openParts("S");
+      const c60 = bucket(C, new Date(0), day(TODAY, -61)), cLate = bucket(C, day(TODAY, -60), day(TODAY, -1)), cDue = bucket(C, TODAY, end);
+      const sLate = bucket(S, new Date(0), day(TODAY, -1)), sDue = bucket(S, TODAY, end);
+      // payroll: last month's payroll, paid at the start of next month
+      const pay = LEDGER.entries.filter((e) => e.journal === "SAL").pop(), pl = (a) => pay.lines.filter((l) => l.account === a).reduce((t, l) => t + l.credit, 0);
+      const jan = (d) => new Date(2027, 0, d);
+      const vatDec = r2(-ALL.filter((l) => l.entry.period === 12 && /^(4455|3455)/.test(l.account)).reduce((t, l) => t + l.debit - l.credit, 0));
+      const instal = ACC.loans.flatMap((l) => ACC.schedule(l).filter((r) => r.date >= TODAY && r.date <= end).map((r) => ({ l, r })));
+      const monthsAhead = [new Date(2027, 0, 1), new Date(2027, 1, 1)].filter((d) => d <= end).length;
+      const inn = [
+        ["Available now", [
+          { id: "bank", label: "Banque Exemple · account BQ1", sub: `Statement ${lastSt.ref} · ${ribFmt(ACC.journals.find((j) => j.code === "BQ1").rib)}`, v: bal("51410001") },
+          { id: "cash", label: "Cash", sub: "Cash sheet of December (draft)", v: bal("51610000") },
+          { id: "overdraft", label: "Overdraft facility, unused", sub: "Agreed limit · costs interest if used", v: 100000 },
+        ]],
+        ["Customers", [
+          { id: "cdue", label: `Due by ${dmy(end)}`, sub: who(cDue) || "Nothing falls due", v: sum(cDue) },
+          { id: "clate", label: "Overdue, up to 60 days", sub: who(cLate) || "None", v: sum(cLate) },
+          { id: "c60", label: "Overdue, more than 60 days", sub: (who(c60) || "None") + (c60.length ? " · see payment reminders" : ""), v: sum(c60), forceOff: !old },
+        ]],
+        ["VAT", [{ id: "vatcred", label: "VAT credit to recover", sub: "None: the November return shows VAT to pay", v: 0 }]],
+      ];
+      const out = [
+        ["Suppliers", [
+          { id: "sdue", label: `Due by ${dmy(end)}`, sub: who(sDue) || "Nothing falls due", v: sum(sDue) },
+          { id: "slate", label: "Overdue", sub: (who(sLate) || "None") + (sLate.length ? " · past their term (law 69-21)" : ""), v: sum(sLate) },
+        ]],
+        ["VAT", [
+          { id: "vatnov", label: "November return", sub: "To pay by 20/12/2026", v: Math.max(0, -bal("44560000")), due: new Date(2026, 11, 20) },
+          { id: "vatdec", label: "December return, estimated", sub: "From the December entries so far · by 20/01/2027", v: Math.max(0, vatDec), due: jan(20) },
+        ]],
+        ["Payroll", [
+          { id: "net", label: "December salaries", sub: `Estimated from ${pay.ref} · paid around 03/01/2027`, v: pl("44320000"), due: jan(3) },
+          { id: "cnss", label: "CNSS", sub: "By 10/01/2027", v: pl("44410000"), due: jan(10) },
+          { id: "ir", label: "IR withheld on salaries", sub: "By 31/01/2027", v: pl("44525000"), due: jan(31) },
+        ]],
+        ["Loans and recurring costs", [
+          ...ACC.loans.filter((l) => instal.some((x) => x.l === l)).map((l) => ({ id: "loan-" + l.key, label: `${l.type === "Leasing" ? "Leasing rent" : "Loan instalment"} · ${l.key}`, sub: instal.filter((x) => x.l === l).map((x) => dmy(x.r.date)).join(", "), v: r2(instal.filter((x) => x.l === l).reduce((t, x) => t + x.r.payment, 0)) })),
+          { id: "recur", label: "Recurring costs not invoiced yet", sub: "Telephone, water and electricity, bank charges · about 5 000 a month", v: 5000 * monthsAhead },
+        ]],
+      ];
+      // only what falls due within the horizon
+      out.forEach(([, ls]) => ls.forEach((x) => { if (x.due && x.due > end) { x.v = 0; x.sub += " · after the horizon"; } }));
+      return { end, inn, out };
+    }
+
+    function section(title, ls, sign) {
+      return `<div class="tr-sec"><div class="mega-title">${title}</div>${ls.map((x) => {
+        const on = !off.has(x.id) && !x.forceOff && x.v > 0;
+        return `<label class="tr-line ${on ? "" : "off"} ${x.v > 0 ? "" : "zero"}"><input type="checkbox" data-id="${x.id}" ${on ? "checked" : ""} ${x.v > 0 && !x.forceOff ? "" : "disabled"} />
+          <span class="tr-l"><b>${x.label}</b><span>${x.sub}</span></span><span class="mono tr-v ${sign < 0 && x.v ? "neg" : ""}">${x.v ? (sign < 0 ? "−" : "") + mad(x.v) : "—"}</span></label>`; }).join("")}</div>`;
+    }
+
+    function draw() {
+      const h = +chipValue("f-h"), m = model(h);
+      const on = (x) => !off.has(x.id) && !x.forceOff && x.v > 0;
+      const tot = (g) => r2(g.flatMap(([, ls]) => ls).filter(on).reduce((t, x) => t + x.v, 0));
+      const avail = r2(m.inn[0][1].filter(on).reduce((t, x) => t + x.v, 0)), tin = tot(m.inn) - avail, tout = tot(m.out), est = r2(avail + tin - tout);
+      document.querySelectorAll(".tr-layout .card-head b")[0].textContent = "Money in";
+      document.querySelectorAll(".tr-layout .card-head b")[1].textContent = "Money out";
+      $("in").innerHTML = m.inn.map(([t, ls]) => section(t, ls, 1)).join("");
+      $("out").innerHTML = m.out.map(([t, ls]) => section(t, ls, -1)).join("");
+      const max = Math.max(avail, avail + tin, tout, 1);
+      $("sum").innerHTML = `
+        <div class="card-head"><b>Estimated cash on ${dmy(m.end)}</b></div>
+        <div class="tr-total"><span class="mono ${est < 0 ? "neg" : ""}">${mad(est, { dec: 0 })}</span><span class="muted">MAD, in ${h} days</span></div>
+        <div class="tr-bridge">
+          ${[["Available now", avail, ""], ["Comes in", tin, "+"], ["Goes out", tout, "−"]].map(([l, v, s]) => `<div class="tr-b"><span>${l}</span><span class="mono">${s}${mad(v, { dec: 0 })}</span><span class="tr-track"><i class="${s === "−" ? "out" : ""}" style="width:${Math.max(2, (v / max) * 100)}%"></i></span></div>`).join("")}
+        </div>
+        ${est < 0 ? `<div class="notice bad">${icon("alert")}<div>The account would go overdrawn. Call the customers who are late, or tick the overdraft facility.</div></div>`
+          : est < 30000 ? `<div class="notice warn">${icon("alert")}<div>Little margin left: under 30 000 MAD.</div></div>` : `<div class="notice ok">${icon("check")}<div>Enough cash for this period.</div></div>`}
+        <div class="mega-title" style="margin-top:6px">Saved estimates</div>
+        <div class="tr-saved" id="saved"></div>`;
+      $("saved").innerHTML = SAVED.map((s) => `<div class="kv"><span>${s.when} · ${s.h} days</span><span class="mono">${mad(s.v, { dec: 0 })}</span></div>`).join("") || `<div class="hint">None yet. Saving lets you compare the forecast with what really happened.</div>`;
+      document.querySelectorAll(".tr-list [data-id]").forEach((c) => (c.onchange = () => { c.checked ? off.delete(c.dataset.id) : off.add(c.dataset.id); draw(); }));
+      $("save-btn").onclick = () => { SAVED.unshift({ when: "16/12/2026 11:20", h, v: est }); toast("Estimate saved."); draw(); };
+      const used = (h !== 7) + $("f-old").checked;
+      setFilterState({ count: used, shown: `${h} days ahead`, onClear: () => { chipReset("f-h"); $("f-old").checked = false; draw(); } });
+    }
+    const SAVED = [{ when: "30/11/2026 17:05", h: 30, v: 742300 }];
+    document.querySelectorAll('[name="f-h"], #f-old').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

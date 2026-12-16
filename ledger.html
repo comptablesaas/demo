@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>General ledger · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- CON-06 · spec: product/docs/I. Comptabilite/3. Consultations comptables/6. Grand livre.md -->
+<body data-page="ledger">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="split-2">
+      <aside class="card pst-list" aria-label="Accounts">
+        <div class="pst-list-head"><b>Accounts</b><span class="muted" id="acc-n"></span></div>
+        <div class="pst-items" id="accs"></div>
+      </aside>
+      <section class="grid-card" style="margin:0;min-width:0;display:flex;flex-direction:column">
+        <div class="toolbar"><b id="acc-title"></b><span class="grow"></span><span class="muted" id="acc-bal" style="font-size:12.5px"></span></div>
+        <div class="table-wrap" style="flex:1"><table class="data" id="grid"></table></div>
+        <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a line to open its entry</span></div>
+      </section>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="General ledger settings">
+    <section class="fp-sec">
+      <h3>Accounts</h3>
+      <div style="display:flex;gap:8px;align-items:center"><input class="input mono" id="f-from" placeholder="From" aria-label="From account" /><span class="muted">to</span><input class="input mono" id="f-to" placeholder="To" aria-label="To account" /></div>
+      <div class="fp-chips" style="margin-top:8px" id="cls-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Periods</h3>
+      <div id="per-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Lines</h3>
+      <label class="fp-switch"><span>Third-party column</span><input type="checkbox" role="switch" id="f-tp" checked /></label>
+      <label class="fp-switch"><span>Matching codes</span><input type="checkbox" role="switch" id="f-letter" checked /></label>
+      <label class="fp-switch"><span>Draft entries</span><input type="checkbox" role="switch" id="f-drafts" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Consultations › General accounts", title: "General ledger", sub: "every movement, account by account",
+      actions: `<button class="btn" id="print-btn">${icon("doc")} Print</button><button class="btn" data-demo="Exported to Excel (demo: no file).">${icon("export")} Excel</button>` });
+    $("cls-chips").innerHTML = [["", "All"], ..."1234567".split("").map((c) => [c, `Class ${c}`])].map(([v, l], i) => `<label class="opt"><input type="radio" name="f-cls" value="${v}" ${i ? "" : "checked"} /><span>${l}</span></label>`).join("");
+    const per = periodPicker($("per-box"), { from: 1, to: 12, onChange: draw });
+    let current = new URLSearchParams(location.search).get("acc") || "51410001";
+
+    function accounts() {
+      const { from, to } = per.value(), f = $("f-from").value.trim(), t = $("f-to").value.trim(), cls = chipValue("f-cls");
+      return LEDGER.trial({ from, to, drafts: $("f-drafts").checked }).filter((r) => (!cls || r.account[0] === cls) && (!f || r.account >= f.padEnd(8, "0")) && (!t || r.account <= t.padEnd(8, "9")));
+    }
+
+    function draw() {
+      const accs = accounts();
+      if (!accs.some((a) => a.account === current)) current = accs[0]?.account;
+      $("acc-n").textContent = `${accs.length}`;
+      $("accs").innerHTML = accs.map((a) => `<button class="pst-item ${a.account === current ? "on" : ""}" data-a="${a.account}">
+        <span class="l1"><span class="mono">${a.account}</span><span class="mono amt">${mad(Math.abs(a.balance))} ${a.balance > 0 ? "D" : a.balance < 0 ? "C" : ""}</span></span>
+        <span class="l2">${a.label}</span></button>`).join("") || `<div class="empty-sm">No account.</div>`;
+      $("accs").querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => { current = b.dataset.a; draw(); }));
+      const on = $("accs").querySelector(".on"), box = $("accs");
+      if (on && (on.offsetTop < box.scrollTop || on.offsetTop + on.offsetHeight > box.scrollTop + box.clientHeight)) box.scrollTop = on.offsetTop - 8;
+      drawLines();
+      const used = !!$("f-from").value + !!$("f-to").value + !!chipValue("f-cls") + per.changed() + !$("f-tp").checked + !$("f-letter").checked + $("f-drafts").checked;
+      setFilterState({ count: used, shown: `${accs.length} accounts`, onClear: () => {
+        $("f-from").value = $("f-to").value = ""; chipReset("f-cls"); per.reset(); $("f-tp").checked = $("f-letter").checked = true; $("f-drafts").checked = false; draw();
+      } });
+    }
+
+    function linesOf(acc) {
+      const { from, to } = per.value();
+      const all = LEDGER.lines({ drafts: $("f-drafts").checked }).filter((l) => l.account === acc);
+      const before = all.filter((l) => l.entry.journal === "ANV" || l.entry.period < from);
+      const opening = before.reduce((t, l) => t + l.debit - l.credit, 0);
+      const ls = all.filter((l) => l.entry.journal !== "ANV" && l.entry.period >= from && l.entry.period <= to).sort((a, b) => (a.on || a.entry.date) - (b.on || b.entry.date) || a.entry.id - b.entry.id);
+      return { opening, ls };
+    }
+
+    function drawLines() {
+      if (!current) { $("grid").innerHTML = ""; $("acc-title").textContent = ""; return; }
+      const { opening, ls } = linesOf(current), showTp = $("f-tp").checked, showL = $("f-letter").checked;
+      let run = opening;
+      const side = (v) => (Math.abs(v) < 0.005 ? "0,00" : `${mad(Math.abs(v))} ${v > 0 ? "D" : "C"}`);
+      $("acc-title").innerHTML = `<span class="mono">${current}</span> ${ACC.accountLabel(current)}`;
+      $("grid").innerHTML = `<thead><tr><th>Date</th><th>Journal</th><th>Number</th><th>Document</th><th>Description</th>${showTp ? "<th>Third party</th>" : ""}<th>Due</th>${showL ? "<th>Match</th>" : ""}<th class="num">Debit</th><th class="num">Credit</th><th class="num">Balance</th></tr></thead>
+        <tbody><tr class="grp"><td colspan="${7 + showTp + showL}">Opening balance at the start of ${per.label().split("–")[0].replace(" 2026", "")} 2026</td><td class="num mono">${side(opening)}</td></tr>
+        ${ls.map((l) => { run += l.debit - l.credit; return `<tr data-e="${l.entry.id}" class="${l.entry.status === "draft" ? "inactive" : ""}">
+          <td>${dmy(l.on || l.entry.date)}</td><td class="mono">${l.entry.journal}</td><td class="mono">${l.entry.num || "draft"}</td><td>${l.entry.ref}</td><td>${l.label}</td>
+          ${showTp ? `<td>${TP[l.tp]?.name || ""}</td>` : ""}<td>${l.due ? dmy(l.due) : ""}</td>${showL ? `<td class="mono">${l.letter}</td>` : ""}
+          <td class="num mono">${l.debit ? mad(l.debit) : ""}</td><td class="num mono">${l.credit ? mad(l.credit) : ""}</td><td class="num mono">${side(run)}</td></tr>`; }).join("")}</tbody>
+        <tfoot><tr><td colspan="${5 + showTp + 1 + showL}">Movements · closing balance</td><td class="num mono">${mad(ls.reduce((t, l) => t + l.debit, 0))}</td><td class="num mono">${mad(ls.reduce((t, l) => t + l.credit, 0))}</td><td class="num mono">${side(run)}</td></tr></tfoot>`;
+      $("grid").querySelectorAll("tr[data-e]").forEach((tr) => (tr.ondblclick = () => openEntry(LEDGER.entries.find((e) => e.id === +tr.dataset.e))));
+      $("acc-bal").textContent = `${ls.length} movements · ${per.label()}`;
+      $("count").textContent = `Account ${current} · ${ls.length} lines`;
+    }
+
+    $("print-btn").onclick = () => {
+      const accs = accounts().slice(0, 3);
+      printPreview("General ledger", per.label(), accs.map((a) => {
+        const { opening, ls } = linesOf(a.account); let run = opening;
+        return `<h4>${a.account} · ${a.label}</h4><table><thead><tr><th>Date</th><th>Jnl</th><th>Number</th><th>Document</th><th>Description</th><th class="r">Debit</th><th class="r">Credit</th><th class="r">Balance</th></tr></thead><tbody>
+          <tr><td colspan="7"><i>Opening balance</i></td><td class="r">${mad(opening)}</td></tr>
+          ${ls.slice(0, 12).map((l) => { run += l.debit - l.credit; return `<tr><td>${dmy(l.on || l.entry.date)}</td><td>${l.entry.journal}</td><td>${l.entry.num}</td><td>${l.entry.ref}</td><td>${l.label}</td><td class="r">${l.debit ? mad(l.debit) : ""}</td><td class="r">${l.credit ? mad(l.credit) : ""}</td><td class="r">${mad(run)}</td></tr>`; }).join("")}
+          ${ls.length > 12 ? `<tr><td colspan="8"><i>… ${ls.length - 12} more lines on the next pages</i></td></tr>` : ""}</tbody></table>`;
+      }).join("") + `<p style="color:#666;margin:6px 0 0">Codes: Jnl = journal (ACH purchases, VTE sales, BQ bank, CAI cash, SAL payroll, TVA VAT, ANV opening). Balance: positive = debit.</p>`, { pages: 38 });
+    };
+    ["f-from", "f-to"].forEach((id) => ($(id).oninput = draw));
+    document.querySelectorAll('[name="f-cls"], #f-tp, #f-letter, #f-drafts').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

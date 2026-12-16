@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Currency revaluation · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/closing-op.js"></script>
+</head>
+<!-- ENT-06 · spec: product/docs/I. Comptabilite/2. Saisies comptables/6. Reevaluation des postes en devise.md -->
+<body data-page="cl-fx">
+  <main id="page" class="page"></main>
+  <script>
+    mountShell();
+    const num = (v) => +String(v).replace(",", ".") || 0;
+    const r2 = (n) => Math.round(n * 100) / 100;
+    // open items in a foreign currency at the end of each year (made up: the ledger of this demo is in MAD)
+    const OPEN = {
+      2025: [
+        { tp: "Outils Pro Europe GmbH", ref: "OPE-25104", kind: "Payable", cur: "EUR", amt: 2030, rate: 10.84 },
+        { tp: "Hôtel Les Palmiers SA", ref: "F25-0388", kind: "Receivable", cur: "USD", amt: 4500, rate: 9.31 },
+      ],
+      2026: [
+        { tp: "Outils Pro Europe GmbH", ref: "OPE-26109", kind: "Payable", cur: "EUR", amt: 1595.4, rate: 10.81 },
+        { tp: "Outils Pro Europe GmbH", ref: "OPE-26110", kind: "Payable", cur: "EUR", amt: 1120, rate: 10.79 },
+      ],
+    };
+    mountClosingOp({
+      title: "Currency revaluation",
+      sub: "receivables and payables in a foreign currency, valued at the closing rate",
+      notice: "Under the CGNC an unrealised difference doesn't go to profit and loss: it goes to a <b>translation difference</b> account (écart de conversion), assets for a loss and liabilities for a gain. A loss also needs a <b>provision</b>. Both are reversed at the start of the next year. <b>Accounts to confirm with an accountant.</b>",
+      reverse: true,
+      settings: (year) => `<div class="grid-3">
+        <div class="field"><label>EUR rate at 31/12/${year}</label><input class="input mono" data-p="EUR" value="${year === 2025 ? "10.92" : "10.86"}" /><div class="hint">Example value · Bank Al-Maghrib reference rate.</div></div>
+        <div class="field"><label>USD rate at 31/12/${year}</label><input class="input mono" data-p="USD" value="${year === 2025 ? "9.18" : "9.24"}" /><div class="hint">Example value.</div></div>
+        <label class="fp-switch" style="align-self:center"><span>Provision for unrealised losses</span><input type="checkbox" role="switch" data-p="prov" checked /></label>
+      </div>`,
+      compute: (year, p) => {
+        const rows = (OPEN[year] || []).map((o) => {
+          const close = num(p[o.cur]), booked = r2(o.amt * o.rate), now = r2(o.amt * close);
+          const diff = r2(o.kind === "Receivable" ? now - booked : booked - now);   // > 0: gain, < 0: loss
+          return { ...o, close, booked, now, diff };
+        });
+        // loss: debit the translation-difference asset (3701 receivables, 3702 payables), credit the control account
+        // gain: debit the control account, credit the translation-difference liability (4701 receivables, 4702 payables)
+        const E = [];
+        rows.forEach((r) => {
+          const rec = r.kind === "Receivable", ctrl = rec ? "34210000" : "44110000", a = Math.abs(r.diff);
+          if (!a) return;
+          if (r.diff < 0) E.push([rec ? "37010000" : "37020000", `Unrealised loss · ${r.ref}`, a, 0, r.tp, true], [ctrl, `Revaluation ${r.ref}`, 0, a, r.tp]);
+          else E.push([ctrl, `Revaluation ${r.ref}`, a, 0, r.tp], [rec ? "47010000" : "47020000", `Unrealised gain · ${r.ref}`, 0, a, r.tp, true]);
+        });
+        const losses = -rows.filter((r) => r.diff < 0).reduce((t, r) => t + r.diff, 0);
+        if (p.prov && losses) E.push(["63930000", "Provision for exchange risk", losses, 0, "", true], ["45010000", "Provision for exchange risk", 0, losses, "", true]);
+        return {
+          columns: [{ label: "Third party" }, { label: "Document" }, { label: "Item" }, { label: "Amount", num: true }, { label: "Booked rate", num: true }, { label: "Closing rate", num: true }, { label: "Booked MAD", num: true }, { label: "At closing rate", num: true }, { label: "Gain / loss", num: true }],
+          rows: rows.map((r) => [r.tp, r.ref, r.kind, `${mad(r.amt)} ${r.cur}`, r.rate.toFixed(4), r.close.toFixed(4), mad(r.booked), mad(r.now), `<span class="${r.diff < 0 ? "neg" : ""}">${mad(r.diff)}</span>`]),
+          total: ["Total", "", "", "", "", "", mad(rows.reduce((t, r) => t + r.booked, 0)), mad(rows.reduce((t, r) => t + r.now, 0)), mad(rows.reduce((t, r) => t + r.diff, 0))],
+          note: "Cash held in a foreign currency (journal BQ2) is valued at the closing rate too; the difference is a realised result. It is shown in the bank reconciliation, not here.",
+          entries: E,
+        };
+      },
+      history: [{ year: 2024, on: "27/03/2025", by: "Nadia Benali", status: "Reversed", amount: 412.6, note: "Reversed on 01/01/2025" }],
+    });
+  </script>
+</body>
+</html>

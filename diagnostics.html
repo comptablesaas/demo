@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>General diagnostics · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- DIA-01 · spec: product/docs/I. Comptabilite/5. Diagnostic/1. Diagnostics generaux.md -->
+<body data-page="diagnostics">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="toolbar"><b id="run-title"></b><span class="grow"></span><span class="muted" id="run-info" style="font-size:12px"></span><button class="btn sm" id="run-btn">${"Run"}</button></div>
+      <div class="table-wrap" style="max-height:calc(100vh - 330px)"><table class="data diag" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Each run is kept, so the firm can show the folder was checked before filing</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Diagnostics settings">
+    <section class="fp-sec">
+      <h3>Periods checked</h3>
+      <div id="per-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Groups</h3>
+      <div class="fp-chips" id="grp-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Only checks with findings</span><input type="checkbox" role="switch" id="f-bad" /></label>
+      <label class="fp-switch"><span>Only CNC opinion no. 24 checks</span><input type="checkbox" role="switch" id="f-cnc" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const TODAY = LEDGER.TODAY, r2 = (n) => Math.round(n * 100) / 100;
+    $("run-btn").innerHTML = `${icon("refresh")} Run again`;
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Diagnostics", title: "General diagnostics", sub: "checks to run before filing VAT or closing the year",
+      actions: `<button class="btn" data-demo="Report printed with the CNC header (demo).">${icon("doc")} Print report</button>` });
+    const per = periodPicker($("per-box"), { from: 1, to: 12, onChange: draw });
+    const GROUPS = ["Accounting consistency", "System consistency", "Fixed assets", "Third parties", "VAT", "Payment delays"];
+    $("grp-chips").innerHTML = GROUPS.map((g) => `<label class="opt"><input type="checkbox" name="f-grp" value="${g}" checked /><span>${g}</span></label>`).join("");
+
+    // ---------------------------------------------------------------- the checks: [group, name, cnc, run(from, to) → { level, msg, rows: [[cells…]], cols, action }]
+    const docRow = (e) => [e.journal, e.num || "draft", dmy(e.date), e.ref];
+    const CHECKS = [
+      ["Accounting consistency", "Documents not processed", false, (f, t) => {
+        const ds = LEDGER.entries.filter((e) => e.status === "draft" && e.period >= f && e.period <= t);
+        return { level: ds.length ? "warn" : "ok", msg: ds.length ? `${ds.length} drafts still to validate in these periods.` : "Every document is validated.", cols: ["Journal", "Number", "Date", "Document"], rows: ds.map(docRow), action: ds.length ? ["documents.html", "Open the drafts"] : null };
+      }],
+      ["Accounting consistency", "Suspense accounts", false, () => {
+        const ls = LEDGER.lines().filter((l) => /^(3497|4497|471)/.test(l.account));
+        return { level: ls.length ? "warn" : "ok", msg: ls.length ? `${ls.length} lines on suspense accounts.` : "No suspense account used (3497, 4497).", rows: [] };
+      }],
+      ["Accounting consistency", "Missing or unknown third party", false, () => {
+        const ls = LEDGER.lines().filter((l) => /^(3421|4411)/.test(l.account) && (!l.tp || !TP[l.tp]));
+        return { level: ls.length ? "err" : "ok", msg: ls.length ? `${ls.length} lines on a control account without a valid third party.` : "Every line on 3421 and 4411 has a known third party.", rows: [] };
+      }],
+      ["Accounting consistency", "Same RIB on several third parties", false, () => {
+        const by = {}; ACC.thirdParties.filter((t) => t.rib).forEach((t) => (by[t.rib] = [...(by[t.rib] || []), t.name]));
+        const d = Object.entries(by).filter(([, v]) => v.length > 1);
+        return { level: d.length ? "warn" : "ok", msg: d.length ? `${d.length} RIBs are shared.` : "Each RIB belongs to one third party.", cols: ["RIB", "Third parties"], rows: d.map(([r, v]) => [ribFmt(r), v.join(", ")]) };
+      }],
+      ["Accounting consistency", "Opening entry", false, () => ({ level: "info", msg: "2025 is still being closed: the opening entry of 2026 is checked against the provisional 2025 closing balances. Check it again after the 2025 closing.", rows: [] })],
+      ["System consistency", "Balanced entries", true, (f, t) => {
+        const bad = LEDGER.entries.filter((e) => e.period >= f && e.period <= t && Math.abs(e.lines.reduce((s, l) => s + l.debit - l.credit, 0)) > 0.005);
+        return { level: bad.length ? "err" : "ok", msg: bad.length ? `${bad.length} entries don't balance.` : "Every entry balances (point 2.5).", cols: ["Journal", "Number", "Date", "Document"], rows: bad.map(docRow) };
+      }],
+      ["System consistency", "Numbering: gaps and duplicates", true, (f, t) => {
+        const issues = [];
+        ACC.journals.forEach((j) => {
+          const ns = LEDGER.entries.filter((e) => e.journal === j.code && e.num && e.period >= f && e.period <= t).map((e) => e.num).sort();
+          ns.forEach((x, i) => {
+            if (!i) return;
+            if (x === ns[i - 1]) issues.push([j.code, x, "duplicate"]);
+            else if (x.slice(0, -3) === ns[i - 1].slice(0, -3) && +x.slice(-3) !== +ns[i - 1].slice(-3) + 1) issues.push([j.code, `${ns[i - 1]} → ${x}`, "gap"]);
+          });
+        });
+        return { level: issues.length ? "err" : "ok", msg: issues.length ? `${issues.length} numbering anomalies.` : "No gap and no duplicate in any journal (point 2.2 b).", cols: ["Journal", "Numbers", "Problem"], rows: issues };
+      }],
+      ["System consistency", "Third parties = control accounts", true, (f, t) => {
+        const rows = ["34210000", "44110000"].map((a) => {
+          const ls = LEDGER.lines().filter((l) => l.account === a && (l.entry.journal === "ANV" || l.entry.period <= t));
+          const ctrl = ls.reduce((s, l) => s + l.debit - l.credit, 0), sub = ls.filter((l) => l.tp).reduce((s, l) => s + l.debit - l.credit, 0);
+          return [a, mad(ctrl), mad(sub), mad(ctrl - sub)];
+        });
+        const bad = rows.filter((r) => r[3] !== mad(0));
+        return { level: bad.length ? "err" : "ok", msg: bad.length ? "A control account differs from its third parties." : "Customers and suppliers add up to 3421 and 4411 (point 2.5).", cols: ["Account", "Account balance", "Third parties", "Difference"], rows };
+      }],
+      ["System consistency", "Matching", false, () => {
+        const g = {}; LEDGER.lines().filter((l) => l.letter).forEach((l) => { const k = `${l.tp}|${l.letter}`; g[k] = (g[k] || 0) + l.debit - l.credit; });
+        const bad = Object.entries(g).filter(([, v]) => Math.abs(v) > 0.005);
+        return { level: bad.length ? "warn" : "ok", msg: bad.length ? `${bad.length} matching codes don't add up to zero.` : `${Object.keys(g).length} matching codes, all balanced.`, cols: ["Third party", "Code", "Left"], rows: bad.map(([k, v]) => [TP[k.split("|")[0]]?.name, k.split("|")[1], mad(v)]) };
+      }],
+      ["Fixed assets", "Depreciation against the register", false, () => {
+        const reg = {}; ACC.fixedAssets.filter((a) => !a.disposed).forEach((a) => { const p = ACC.depPlan(a).filter((r) => r.year <= 2025); reg[a.dep] = (reg[a.dep] || 0) + (p.length ? p[p.length - 1].close : 0); });
+        const rows = Object.entries(reg).map(([acc, v]) => { const led = -LEDGER.lines().filter((l) => l.account === acc).reduce((s, l) => s + l.debit - l.credit, 0); return [acc, mad(v), mad(led), mad(r2(led - v))]; });
+        const bad = rows.filter((r) => r[3] !== mad(0));
+        return { level: bad.length ? "warn" : "ok", msg: bad.length ? `${bad.length} depreciation account${bad.length > 1 ? "s differ" : " differs"} from the register at 31/12/2025.` : "The ledger agrees with the register.", cols: ["Account", "Register", "Ledger", "Difference"], rows, action: ["assets.html", "Open the register"] };
+      }],
+      ["Fixed assets", "Purchases not in the register", false, () => ({ level: ACC.pendingAssets.length ? "warn" : "ok", msg: `${ACC.pendingAssets.length} purchases on a class 2 account wait to be registered.`, cols: ["Document", "Date", "Description", "Amount"], rows: ACC.pendingAssets.map((p) => [p.ref, p.date, p.label, mad(p.amount)]), action: ["assets.html", "Register them"] })],
+      ["Third parties", "Suppliers in debit", false, () => {
+        const rows = ACC.thirdParties.filter((t) => t.types.includes("S")).map((t) => [t, LEDGER.lines().filter((l) => l.tp === t.key && l.account === "44110000").reduce((s, l) => s + l.debit - l.credit, 0)]).filter(([, b]) => b > 0.005);
+        return { level: rows.length ? "warn" : "ok", msg: rows.length ? "Advances paid to suppliers: move them to 3411 at the closing." : "No supplier in debit.", cols: ["Supplier", "Balance"], rows: rows.map(([t, b]) => [t.name, `${mad(b)} D`]), action: rows.length ? ["cl-reclass.html", "Prepare the reclassification"] : null };
+      }],
+      ["Third parties", "Customers in credit", false, () => {
+        const rows = ACC.thirdParties.filter((t) => t.types.includes("C")).map((t) => [t, LEDGER.lines().filter((l) => l.tp === t.key && l.account === "34210000").reduce((s, l) => s + l.debit - l.credit, 0)]).filter(([, b]) => b < -0.005);
+        return { level: rows.length ? "warn" : "ok", msg: rows.length ? "Advances received from customers: move them to 4421 at the closing." : "No customer in credit.", cols: ["Customer", "Balance"], rows: rows.map(([t, b]) => [t.name, `${mad(-b)} C`]), action: rows.length ? ["cl-reclass.html", "Prepare the reclassification"] : null };
+      }],
+      ["Third parties", "ICE and RIB", false, () => {
+        const rows = ACC.thirdParties.filter((t) => t.active && ((t.ice && !/^\d{15}$/.test(t.ice)) || !t.ice || (t.rib && !/^\d{24}$/.test(t.rib)))).map((t) => [t.name, t.ice ? (/^\d{15}$/.test(t.ice) ? "ok" : "not 15 digits") : "missing", t.rib ? (/^\d{24}$/.test(t.rib) ? "ok" : "not 24 digits") : "—"]);
+        return { level: rows.length ? "info" : "ok", msg: rows.length ? `${rows.length} third parties have no valid ICE. A private customer has none: check the others.` : "Every ICE has 15 digits and every RIB 24.", cols: ["Third party", "ICE", "RIB"], rows, action: ["thirdparties.html", "Open third parties"] };
+      }],
+      ["VAT", "Data for the list of deductions", false, (f, t) => {
+        const ds = LEDGER.entries.filter((e) => e.journal === "ACH" && e.status === "validated" && e.period >= f && e.period <= t && e.lines.some((l) => /^3455/.test(l.account)) && (!TP[e.tp]?.if || !TP[e.tp]?.ice));
+        const who = [...new Set(ds.map((e) => TP[e.tp].name))];
+        return { level: ds.length ? "warn" : "ok", msg: ds.length ? `${ds.length} purchases from ${who.join(", ")} miss the supplier's IF or ICE: the deduction can be refused.` : "Every deductible purchase has the supplier's IF and ICE.", cols: ["Journal", "Number", "Date", "Document"], rows: ds.map(docRow), action: ["thirdparties.html", "Complete the third parties"] };
+      }],
+      ["VAT", "Purchases without VAT", false, (f, t) => {
+        const ds = LEDGER.entries.filter((e) => e.journal === "ACH" && e.status === "validated" && e.period >= f && e.period <= t && !e.lines.some((l) => /^3455/.test(l.account)));
+        return { level: ds.length ? "info" : "ok", msg: ds.length ? `${ds.length} purchases carry no VAT. Imports pay VAT at customs: check it was posted from the customs document.` : "Every purchase has its VAT.", cols: ["Journal", "Number", "Date", "Document"], rows: ds.map(docRow) };
+      }],
+      ["VAT", "Cash payments above 5,000 MAD", false, () => {
+        const ls = LEDGER.lines().filter((l) => l.entry.journal === "CAI" && l.debit > 5000 && /^(6|4411)/.test(l.account));
+        return { level: ls.length ? "warn" : "ok", msg: ls.length ? `${ls.length} cash payments above the ceiling (to confirm).` : "No cash payment above 5,000 MAD a day per supplier (ceiling to confirm).", rows: [] };
+      }],
+      ["Payment delays", "Supplier invoices past their term (law 69-21)", false, () => {
+        const ls = ACC.thirdParties.filter((t) => t.types.includes("S")).flatMap((t) => LEDGER.open(t.key).filter((l) => l.account === "44110000" && l.due && l.due < TODAY));
+        return { level: ls.length ? "warn" : "ok", msg: ls.length ? `${ls.length} supplier invoices are unpaid after their due date. They go in the payment-delay declaration and may carry a fine.` : "No supplier invoice is late.", cols: ["Supplier", "Document", "Due", "Days late", "Amount"], rows: ls.sort((a, b) => a.due - b.due).map((l) => [TP[l.tp].name, l.entry.ref, dmy(l.due), Math.round((TODAY - l.due) / 864e5), mad(l.credit)]), action: ["suppliers.html", "Open supplier accounts"] };
+      }],
+      ["Payment delays", "Terms above 60 days", false, () => {
+        const ts = ACC.thirdParties.filter((t) => t.active && t.term > 60);
+        return { level: ts.length ? "info" : "ok", msg: ts.length ? `${ts.length} third parties have a term above 60 days. Allowed up to 120 days if agreed in writing (law 69-21).` : "Every term is 60 days or less.", cols: ["Third party", "Term"], rows: ts.map((t) => [t.name, `${t.term} days`]) };
+      }],
+    ];
+
+    const LV = { ok: ["ok", "check", "OK"], info: ["", "info", "To look at"], warn: ["warn", "alert", "To fix"], err: ["bad", "alert", "Error"] };
+    const open = new Set();
+    function draw() {
+      const { from, to } = per.value(), grps = [...document.querySelectorAll('[name="f-grp"]:checked')].map((x) => x.value);
+      const results = CHECKS.map(([g, n, cnc, fn], i) => ({ i, g, n, cnc, ...fn(from, to) }));
+      const shown = results.filter((r) => grps.includes(r.g) && (!$("f-bad").checked || r.level !== "ok") && (!$("f-cnc").checked || r.cnc));
+      const count = (lv) => results.filter((r) => r.level === lv).length;
+      $("kpis").innerHTML = [["ok", count("ok"), "checks passed"], ["bad", count("err"), "errors"], ["warn", count("warn"), "to fix"], ["", count("info"), "to look at"]]
+        .map(([c, v, l]) => `<div class="kpi" style="cursor:default"><span class="ico ${c}">${icon(c === "ok" ? "check" : c ? "alert" : "info")}</span><span><span class="v">${v}</span><span class="l" style="display:block">${l}</span></span></div>`).join("");
+      $("run-title").textContent = `Checks for ${per.label()}`;
+      $("run-info").textContent = "Last run 16/12/2026 10:40 by Nadia Benali · ";
+      let body = "";
+      GROUPS.filter((g) => shown.some((r) => r.g === g)).forEach((g) => {
+        body += `<tr class="grp"><td colspan="5">${g}</td></tr>`;
+        shown.filter((r) => r.g === g).forEach((r) => {
+          const [cls, ic, word] = LV[r.level], has = r.rows?.length;
+          body += `<tr class="diag-row ${has ? "click" : ""}" data-i="${r.i}"><td style="width:28px">${has ? `<span class="tw" aria-expanded="${open.has(r.i)}">${icon("chevron")}</span>` : ""}</td>
+            <td style="width:110px"><span class="badge ${cls || "outline"}">${icon(ic)} ${word}</span></td>
+            <td class="num mono" style="width:50px">${has ? r.rows.length : ""}</td>
+            <td style="width:30%"><b>${r.n}</b>${r.cnc ? ` <span class="badge outline" title="Required by CNC opinion no. 24">CNC 24</span>` : ""}</td>
+            <td>${r.msg}${r.action ? ` <a href="${r.action[0]}">${r.action[1]}</a>` : ""}</td></tr>`;
+          if (has && open.has(r.i)) body += `<tr class="diag-detail"><td></td><td colspan="4"><table class="data"><thead><tr>${(r.cols || []).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${r.rows.slice(0, 30).map((row) => `<tr>${row.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>${r.rows.length > 30 ? `<div class="hint">… and ${r.rows.length - 30} more.</div>` : ""}</td></tr>`;
+        });
+      });
+      $("grid").innerHTML = `<thead><tr><th></th><th>Status</th><th class="num">Items</th><th>Check</th><th>Explanation and what to do</th></tr></thead><tbody>${body || `<tr><td colspan="5" class="empty">No check matches.</td></tr>`}</tbody>`;
+      $("grid").querySelectorAll("tr.click").forEach((tr) => (tr.onclick = (e) => { if (e.target.closest("a")) return; const i = +tr.dataset.i; open.has(i) ? open.delete(i) : open.add(i); draw(); }));
+      $("count").textContent = `${shown.length} of ${CHECKS.length} checks`;
+      const used = per.changed() + (grps.length < GROUPS.length) + $("f-bad").checked + $("f-cnc").checked;
+      setFilterState({ count: used, shown: `${shown.length} checks shown`, onClear: () => { per.reset(); document.querySelectorAll('[name="f-grp"]').forEach((x) => (x.checked = true)); $("f-bad").checked = $("f-cnc").checked = false; draw(); } });
+    }
+    $("run-btn").onclick = () => { toast("Checks run again (demo). Heavy checks run on the server in the background."); draw(); };
+    document.querySelectorAll('[name="f-grp"], #f-bad, #f-cnc').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

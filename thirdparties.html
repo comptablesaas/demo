@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Third parties · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- FOL-03 · spec: product/docs/I. Comptabilite/1. Gestion du dossier/2. Gestion des tiers.md -->
+<body data-page="thirdparties">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="kpis" id="kpis"></div>
+
+    <div class="grid-card">
+      <div class="toolbar">
+        <div class="btn-group" id="type-switch">
+          <button class="btn sm on" data-type="">All</button>
+          <button class="btn sm" data-type="C">Customers</button>
+          <button class="btn sm" data-type="S">Suppliers</button>
+        </div>
+        <span class="sep"></span>
+        <div class="az" id="az" aria-label="Jump to a letter"></div>
+        <span class="grow"></span>
+        <button class="btn ghost sm" id="export-btn"></button>
+      </div>
+      <div class="table-wrap"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span>
+        <span class="legend"><span><span class="tp C">C</span> customer</span><span><span class="tp S">S</span> supplier</span><span>Double-click a row to open it</span></span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter third parties">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm" id="search-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>VAT</h3>
+      <div class="fp-chips" role="radiogroup" aria-label="VAT">
+        <label class="opt"><input type="radio" name="f-vat" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-vat" value="yes" /><span>Registered</span></label>
+        <label class="opt"><input type="radio" name="f-vat" value="no" /><span>Not registered</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Family</h3>
+      <select class="input" id="f-family" aria-label="Family"><option value="">All families</option></select>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Missing ICE or RIB only</span><input type="checkbox" role="switch" id="f-incomplete" /></label>
+      <label class="fp-switch"><span>Billing address differs from head office</span><input type="checkbox" role="switch" id="f-billing" /></label>
+      <label class="fp-switch"><span>Inactive third parties</span><input type="checkbox" role="switch" id="f-inactive" /></label>
+    </section>
+    <section class="fp-sec" id="groups-sec">
+      <h3>Column groups</h3>
+      <p class="fp-hint">Identity is always shown.</p>
+      <div class="fp-chips" id="groups" role="group" aria-label="Column groups"></div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TP = ACC.thirdParties;
+    const state = { type: "", letter: "", kpi: null };
+    const incomplete = (t) => (t.country === "Morocco" && t.vat && !t.ice) || (t.types.includes("S") && !t.rib && !t.iban);
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Folder management", title: "Third parties",
+      sub: "customers and suppliers, each with its own account",
+      actions: `<button class="btn" data-demo="Would import third parties from an Excel file (feature FOL-10).">${icon("export")} Import</button>
+                <button class="btn primary" id="add-btn">${icon("plus")} Add third party</button>`,
+    });
+    $("search-box").innerHTML = `${icon("search")}<input id="q" placeholder="Key, name, ICE, city…" aria-label="Search third parties" />`;
+    $("export-btn").innerHTML = `${icon("export")} Excel`;
+    [...new Set(TP.map((t) => t.family).filter(Boolean))].sort().forEach((f) => $("f-family").insertAdjacentHTML("beforeend", `<option>${f}</option>`));
+
+    // ---------------------------------------------------------------- key figures (each is also a quick filter)
+    const KPIS = [
+      { id: "C", ico: "users", cls: "", label: "Customers", test: (t) => t.active && t.types.includes("C") },
+      { id: "S", ico: "building", cls: "", label: "Suppliers", test: (t) => t.active && t.types.includes("S") },
+      { id: "inc", ico: "alert", cls: "warn", label: "Missing ICE or RIB", test: (t) => t.active && incomplete(t) },
+      { id: "late", ico: "calendar", cls: "bad", label: "Terms over 60 days", test: (t) => t.active && t.term > 60, tip: "Law 69-21: 60 days by default, 120 at most" },
+    ];
+    function drawKpis() {
+      $("kpis").innerHTML = KPIS.map((k) => `
+        <button class="kpi" data-k="${k.id}" ${k.tip ? `title="${k.tip}"` : ""} style="${state.kpi === k.id ? "border-color:var(--primary);box-shadow:inset 0 0 0 1px var(--primary)" : ""}">
+          <span class="ico ${k.cls}">${icon(k.ico)}</span><span><div class="v">${TP.filter(k.test).length}</div><div class="l">${k.label}</div></span>
+        </button>`).join("");
+      $("kpis").querySelectorAll("[data-k]").forEach((b) => (b.onclick = () => { state.kpi = state.kpi === b.dataset.k ? null : b.dataset.k; drawKpis(); draw(); }));
+    }
+
+    // ---------------------------------------------------------------- columns, in groups
+    const GROUPS = [
+      { id: "ids", label: "Identifiers", on: true }, { id: "contact", label: "Contact" },
+      { id: "pay", label: "Payment", on: true }, { id: "acc", label: "Accounting", on: true },
+    ];
+    const shown = new Set(GROUPS.filter((g) => g.on).map((g) => g.id));
+    const g = (id) => () => !shown.has(id);
+    const dash = `<span class="faint">—</span>`;
+    const grid = makeGrid($("grid"), {
+      key: (t) => t.key, sort: "name",
+      rowClass: (t) => (t.active ? "" : "inactive"),
+      onOpen: (t) => openThird(t),
+      empty: "No third party matches these filters.",
+      columns: [
+        { key: "key", label: "Key", cls: "code" },
+        { key: "name", label: "Name", render: (t) => `${t.name}${t.active ? "" : ` <span class="badge outline">Inactive</span>`}` },
+        { key: "types", label: "Type", render: (t) => [...t.types].map((x) => `<span class="tp ${x}" title="${x === "C" ? "Customer" : "Supplier"}">${x}</span>`).join("") },
+        { key: "city", label: "City" },
+        { key: "ice", label: "ICE", cls: "mono", hidden: g("ids"), render: (t) => t.ice || (t.taxIdForeign ? `<span class="muted">${t.taxIdForeign}</span>` : t.vat ? `<span class="badge warn">${icon("alert")} missing</span>` : dash) },
+        { key: "if", label: "IF", cls: "mono", hidden: g("ids"), render: (t) => t.if || dash },
+        { key: "vat", label: "VAT", hidden: g("ids"), render: (t) => (t.vat ? "Registered" : `<span class="muted">No</span>`) },
+        { key: "contact", label: "Contact", hidden: g("contact"), render: (t) => t.contact || dash },
+        { key: "phone", label: "Phone", hidden: g("contact"), render: (t) => t.phone || dash },
+        { key: "email", label: "Email", hidden: g("contact"), render: (t) => t.email || dash },
+        { key: "term", label: "Term", num: true, title: "Payment term in days", hidden: g("pay"), render: (t) => (t.term > 60 ? `<span class="badge ${t.term > 120 ? "bad" : "warn"}" title="Over the 60-day default of Law 69-21">${t.term} d</span>` : `${t.term} d`) },
+        { key: "rib", label: "RIB / IBAN", cls: "mono", hidden: g("pay"), render: (t) => (t.rib ? ribFmt(t.rib) : t.iban ? t.iban : t.types.includes("S") ? `<span class="badge warn">${icon("alert")} missing</span>` : dash) },
+        { key: "acct", label: "Account", cls: "mono", hidden: g("acc"), sort: (t) => t.custAccount || t.suppAccount, render: (t) => [t.custAccount, t.suppAccount].filter(Boolean).join(" · ") },
+        { key: "defAccount", label: "Default account", cls: "mono", hidden: g("acc"), render: (t) => (t.defAccount ? `<span title="${ACC.accountLabel(t.defAccount)}">${t.defAccount}</span>` : dash) },
+        { key: "balance", label: "Balance (MAD)", num: true, hidden: g("acc"), render: (t) => (t.balance ? `<span class="${t.balance < 0 ? "" : ""}">${mad(Math.abs(t.balance))} ${t.balance < 0 ? "Cr" : "Dr"}</span>` : dash) },
+        { key: "modified", label: "Modified", sort: (t) => t.modified.split("/").reverse().join("") },
+      ],
+    });
+
+    function rows() {
+      const q = ($("q").value || "").toLowerCase(), vat = chipValue("f-vat"), fam = $("f-family").value;
+      return TP.filter((t) =>
+        ($("f-inactive").checked || t.active) &&
+        (!state.type || t.types.includes(state.type)) &&
+        (!state.letter || t.name.normalize("NFD")[0].toUpperCase() === state.letter) &&
+        (!vat || (vat === "yes") === t.vat) && (!fam || t.family === fam) &&
+        (!$("f-incomplete").checked || incomplete(t)) && (!$("f-billing").checked || t.billingDiffers) &&
+        (!state.kpi || KPIS.find((k) => k.id === state.kpi).test(t)) &&
+        (!q || `${t.key} ${t.name} ${t.ice} ${t.if} ${t.city} ${t.contact}`.toLowerCase().includes(q)));
+    }
+
+    function drawAz() {
+      const have = new Set(TP.filter((t) => $("f-inactive").checked || t.active).map((t) => t.name[0].toUpperCase().normalize("NFD")[0]));
+      $("az").innerHTML = `<button class="${state.letter ? "" : "on"}" data-l="">All</button>` +
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((l) => `<button data-l="${l}" class="${state.letter === l ? "on" : ""}" ${have.has(l) ? "" : "disabled"}>${l}</button>`).join("");
+      $("az").querySelectorAll("button").forEach((b) => (b.onclick = () => { state.letter = b.dataset.l; drawAz(); draw(); }));
+    }
+
+    function draw() {
+      const list = grid.render(rows());
+      $("count").textContent = `${list.length} third part${list.length === 1 ? "y" : "ies"} shown · ${TP.length} in the folder`;
+      const used = !!$("q").value + !!chipValue("f-vat") + !!$("f-family").value + $("f-incomplete").checked + $("f-billing").checked + $("f-inactive").checked;
+      setFilterState({ count: used, shown: `${list.length} of ${TP.length} third parties shown`, onClear: () => {
+        $("q").value = ""; $("f-family").value = ""; chipReset("f-vat");
+        ["f-incomplete", "f-billing", "f-inactive"].forEach((id) => ($(id).checked = false));
+        drawAz(); draw();
+      } });
+    }
+
+    function drawGroups() {
+      $("groups").innerHTML = `<label class="opt" title="Always shown"><input type="checkbox" checked disabled /><span>Identity</span></label>` + GROUPS.map((gr) => `
+        <label class="opt"><input type="checkbox" data-g="${gr.id}" ${shown.has(gr.id) ? "checked" : ""} /><span>${gr.label}</span></label>`).join("");
+      $("groups").querySelectorAll("[data-g]").forEach((c) => (c.onchange = () => { c.checked ? shown.add(c.dataset.g) : shown.delete(c.dataset.g); draw(); }));
+    }
+
+    // ---------------------------------------------------------------- the third-party form, in a drawer
+    function openThird(t) {
+      const isNew = !t;
+      t = t || { key: "", name: "", types: "S", country: "Morocco", vat: true, term: 60, custAccount: "", suppAccount: "44110000", active: true, entries: 0, balance: 0 };
+      const v = (x) => (x == null ? "" : String(x).replace(/"/g, "&quot;"));
+      const d = showDrawer(`
+        <div class="form-head">
+          <span class="folder-badge">${t.name ? t.name.slice(0, 2).toUpperCase() : icon("plus")}</span>
+          <div class="ttl"><h2>${isNew ? "New third party" : t.name}</h2><div class="muted">${isNew ? "A customer, a supplier, or both" : `${t.key} · ${[...t.types].map((x) => (x === "C" ? "customer" : "supplier")).join(" and ")}`}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button>
+        </div>
+        <div class="tabs">
+          <button class="tab active" data-tab="id">Identity</button>
+          <button class="tab" data-tab="addr">Address & contact</button>
+          <button class="tab" data-tab="pay">Payment</button>
+          <button class="tab" data-tab="acc">Accounting</button>
+          ${isNew ? "" : `<button class="tab" data-tab="act">Activity <span class="count">${t.entries}</span></button>`}
+        </div>
+        <div class="body">
+          <div class="tab-pane active" data-pane="id"><div class="section"><div class="grid-2">
+            <div class="field"><label for="t-key">Key <span class="req">*</span></label><input class="input mono" id="t-key" value="${v(t.key)}" ${isNew ? "" : "readonly"} placeholder="SCIERIE-NORD" />
+              <div class="hint">${isNew ? "Unique in this folder. Can't change later." : "Can't change: entries use it."}</div></div>
+            <div class="field"><label for="t-name">Name <span class="req">*</span></label><input class="input" id="t-name" value="${v(t.name)}" /></div>
+            <div class="field span-2"><span class="label">Type <span class="req">*</span></span>
+              <div class="fp-chips">
+                <label class="opt"><input type="checkbox" ${t.types.includes("C") ? "checked" : ""} /><span>Customer</span></label>
+                <label class="opt"><input type="checkbox" ${t.types.includes("S") ? "checked" : ""} /><span>Supplier</span></label>
+              </div><div class="hint">Both, if the company buys from and sells to this folder.</div></div>
+            <div class="field"><label for="t-ice">ICE</label><input class="input mono" id="t-ice" value="${v(t.ice)}" maxlength="15" inputmode="numeric" /><div id="ice-msg"></div></div>
+            <div class="field"><label for="t-if">IF (tax id)</label><input class="input mono" id="t-if" value="${v(t.if)}" /></div>
+            <div class="field"><label for="t-rc">RC</label><input class="input mono" id="t-rc" value="${v(t.rc)}" /></div>
+            <div class="field"><label for="t-foreign">Tax id (foreign)</label><input class="input mono" id="t-foreign" value="${v(t.taxIdForeign)}" placeholder="Only for a foreign company" /></div>
+            <label class="fp-switch span-2"><span>Registered for VAT</span><input type="checkbox" role="switch" ${t.vat ? "checked" : ""} /></label>
+          </div></div></div>
+
+          <div class="tab-pane" data-pane="addr"><div class="section"><div class="grid-2">
+            <div class="field span-2"><label>Head office address</label><input class="input" value="${v(t.address)}" placeholder="Street and number" /></div>
+            <div class="field"><label>City</label><input class="input" value="${v(t.city)}" /></div>
+            <div class="field"><label>Country</label><input class="input" value="${v(t.country)}" /></div>
+            <label class="fp-switch span-2"><span>Invoices go to another address</span><input type="checkbox" role="switch" ${t.billingDiffers ? "checked" : ""} /></label>
+          </div></div>
+          <div class="section"><div class="section-title"><h3>Contact</h3></div><div class="grid-2">
+            <div class="field"><label>Contact person</label><input class="input" value="${v(t.contact)}" /></div>
+            <div class="field"><label>Phone</label><input class="input" value="${v(t.phone)}" /></div>
+            <div class="field"><label>Email</label><input class="input" value="${v(t.email)}" /></div>
+            <div class="field"><label>Invoices sent to</label><input class="input" value="${v(t.invoiceEmail)}" placeholder="Same as email" /></div>
+          </div></div></div>
+
+          <div class="tab-pane" data-pane="pay"><div class="section"><div class="grid-2">
+            <div class="field span-2"><label for="t-rib">RIB</label><input class="input mono" id="t-rib" value="${v(t.rib)}" maxlength="24" inputmode="numeric" placeholder="24 digits" /><div id="rib-msg"></div></div>
+            <div class="field"><label>Bank</label><input class="input" value="${v(t.bank)}" /></div>
+            <div class="field"><label>IBAN and SWIFT (foreign)</label><input class="input mono" value="${v(t.iban)}" /></div>
+            <div class="field"><label for="t-term">Payment term</label><div class="input-affix"><input class="input" id="t-term" type="number" min="0" max="120" value="${t.term}" /><span class="affix" style="border-left:0;border-right:1px solid var(--border-strong);border-radius:0 6px 6px 0">days</span></div>
+              <div id="term-msg"></div></div>
+          </div></div></div>
+
+          <div class="tab-pane" data-pane="acc"><div class="section"><div class="grid-2">
+            <div class="field"><label>Customer account</label><input class="input mono" value="${v(t.custAccount)}" ${t.types.includes("C") ? "" : 'placeholder="Not a customer" readonly'} /><div class="hint">Under 3421 Clients.</div></div>
+            <div class="field"><label>Supplier account</label><input class="input mono" value="${v(t.suppAccount)}" ${t.types.includes("S") ? "" : 'placeholder="Not a supplier" readonly'} /><div class="hint">Under 4411 Fournisseurs.</div></div>
+            <div class="field"><label>Default expense or income account</label><input class="input mono" value="${v(t.defAccount)}" /><div class="hint">${t.defAccount ? ACC.accountLabel(t.defAccount) : "Prefills the second line of their invoices."}</div></div>
+            <div class="field"><label>Default VAT code</label><select class="input">${["", "Purchases 20%", "Purchases 14%", "Purchases 10%", "Purchases 7%", "Sales 20%", "Sales 14%", "Sales 10%", "Exempt"].map((c) => `<option ${c === t.vatCode ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+            <div class="field"><label>Family</label><input class="input" value="${v(t.family)}" placeholder="For grouping in reports" /></div>
+          </div></div></div>
+
+          ${isNew ? "" : `<div class="tab-pane" data-pane="act"><div class="section">
+            <div class="kv"><span class="muted">Entries</span><b>${t.entries}</b></div>
+            <div class="kv"><span class="muted">Balance</span><b>${t.balance ? `${mad(Math.abs(t.balance))} MAD ${t.balance < 0 ? "credit (we owe)" : "debit (owed to us)"}` : "Settled"}</b></div>
+            <div class="kv"><span class="muted">Last modified</span><b>${t.modified}</b></div>
+            <div style="display:flex;gap:8px;margin-top:14px">
+              <button class="btn sm" data-demo="Would open this third party's account in Customer or Supplier accounts.">${icon("ledger")} Open account</button>
+              <button class="btn sm" data-demo="Would show this third party's changes in the audit log.">${icon("history")} History</button>
+            </div></div></div>`}
+        </div>
+        <div class="form-foot">
+          ${isNew ? "" : t.entries ? `<button class="btn" data-demo="${t.active ? "Deactivated" : "Reactivated"} (demo: nothing is saved). Third parties with entries are never deleted.">${t.active ? icon("lock") + " Deactivate" : icon("refresh") + " Reactivate"}</button>`
+            : `<button class="btn danger" data-demo="Deleted (demo: nothing is saved). Only possible because it has no entries.">${icon("trash")} Delete</button>`}
+          <span class="grow" style="flex:1"></span>
+          <button class="btn" data-close>Cancel</button>
+          <button class="btn primary" id="t-save">${isNew ? "Add third party" : "Save changes"}</button>
+        </div>`);
+      wireTabs(d);
+      const check = (inp, msg, n, label) => {
+        const x = inp.value.replace(/\s/g, "");
+        msg.innerHTML = !x ? `<div class="hint">${n} digits.</div>`
+          : /^\d+$/.test(x) && x.length === n ? `<div class="ok-msg">${icon("check")} ${label}: ${n} digits</div>`
+          : `<div class="err">${label} has ${n} digits (${x.length} typed).</div>`;
+        inp.classList.toggle("error", !!x && !(/^\d+$/.test(x) && x.length === n));
+      };
+      const ice = d.querySelector("#t-ice"), rib = d.querySelector("#t-rib"), term = d.querySelector("#t-term");
+      const termMsg = () => (d.querySelector("#term-msg").innerHTML = +term.value > 120 ? `<div class="err">Law 69-21 allows at most 120 days.</div>`
+        : +term.value > 60 ? `<div class="hint" style="color:var(--warning)">Over the 60-day default of Law 69-21: an agreement must say so.</div>` : `<div class="hint">Law 69-21: 60 days by default, 120 at most.</div>`);
+      ice.oninput = () => check(ice, d.querySelector("#ice-msg"), 15, "ICE"); ice.oninput();
+      rib.oninput = () => check(rib, d.querySelector("#rib-msg"), 24, "RIB"); rib.oninput();
+      term.oninput = termMsg; termMsg();
+      d.querySelector("#t-save").onclick = () => {
+        if (!d.querySelector("#t-key").value.trim() || !d.querySelector("#t-name").value.trim()) return toast("The key and the name are needed.");
+        closeDialog(); toast(isNew ? "Third party added (demo: nothing is saved)." : "Changes saved (demo: nothing is saved).");
+      };
+    }
+
+    // ---------------------------------------------------------------- wiring
+    $("type-switch").querySelectorAll("[data-type]").forEach((b) => (b.onclick = () => {
+      state.type = b.dataset.type;
+      $("type-switch").querySelectorAll("[data-type]").forEach((x) => x.classList.toggle("on", x === b));
+      draw();
+    }));
+    $("q").oninput = draw;
+    $("f-family").onchange = draw;
+    document.querySelectorAll('[name="f-vat"], #f-incomplete, #f-billing').forEach((el) => (el.onchange = draw));
+    $("f-inactive").onchange = () => { drawAz(); draw(); };
+    $("add-btn").onclick = () => openThird(null);
+    $("export-btn").onclick = () => toast("Would save the list, as shown, to an Excel file (feature REP-02).");
+
+    drawKpis(); drawAz(); drawGroups(); draw();
+  </script>
+</body>
+</html>

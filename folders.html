@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Folders dashboard · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<body data-page="folders" data-tabs="chartsstd" data-doctabs>
+  <!-- Card design of the dashboard: document tabs, then one card with a header, key figures (also quick filters), the table and the selected folder. -->
+  <main id="page" class="page">
+    <div class="doc-card fd-card">
+      <!-- One compact toolbar: title, which folders, actions on the selected row, tools, new folder. -->
+      <div class="fd-top">
+        <h3>Folders <span class="n" id="count-n"></span></h3>
+        <div class="seg" id="view-switch" role="group" aria-label="Which folders">
+          <button class="on" data-view="mine">My list</button>
+          <button data-view="responsible">I'm responsible for</button>
+          <button data-view="all">All folders</button>
+        </div>
+        <span class="grow"></span>
+        <div class="fd-sel" id="sel-actions" aria-label="Selected folder">
+          <span class="fd-selname" id="sel-name"></span>
+          <a class="btn" id="edit-btn"></a>
+          <a class="btn" id="mobile-btn" title="Mobile app access"></a>
+          <button class="btn" id="hist-btn" title="History in the audit log"></button>
+          <button class="icon-btn" id="sel-more" title="More actions" aria-label="More actions"></button>
+        </div>
+        <span class="fd-sep"></span>
+        <button class="icon-btn" id="export-btn" title="Export the list as shown to Excel" aria-label="Export to Excel"></button>
+        <button class="icon-btn" id="cols-btn" title="Choose column groups" aria-label="Choose column groups"></button>
+        <button class="icon-btn" id="refresh-btn" title="Refresh" aria-label="Refresh"></button>
+        <a class="btn primary" href="folder.html?new=1" id="new-btn"></a>
+      </div>
+      <!-- Key figures as small chips; each one is also a quick filter. -->
+      <div class="fd-stats">
+        <div id="kpis" class="fd-chips" role="group" aria-label="Quick filters"></div>
+        <span class="grow"></span>
+        <span id="active-filter"></span>
+        <span id="count"></span>
+      </div>
+      <div class="table-wrap fd-wrap">
+        <table class="data" id="grid"></table>
+      </div>
+      <div class="grid-foot fd-foot">
+        <span class="legend">
+          <span><span class="badge outline" style="height:16px">Inactive</span> greyed out</span>
+          <span id="lock-legend"></span>
+          <span>Click a row to select it · double-click to open the folder</span>
+        </span>
+      </div>
+    </div>
+  </main>
+
+  <!-- This page's search and filters: shown in the filter panel, opened from the Filters button at the top. -->
+  <template id="page-filters" data-title="Filter folders">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm" id="search-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Filters</h3>
+      <div class="field"><label for="f-manager">Person in charge</label>
+        <select class="input" id="f-manager"><option value="">Everyone</option></select></div>
+      <div class="field"><label for="f-type">Person type</label>
+        <select class="input" id="f-type"><option value="">Legal and natural persons</option><option>Legal</option><option>Natural</option></select></div>
+      <div class="field"><label for="f-tax">Profit tax</label>
+        <select class="input" id="f-tax"><option value="">All regimes</option><option>IS</option><option>IR · RNR</option><option>IR · RNS</option><option>IR · CPU</option><option>Auto-entrepreneur</option><option>Not subject</option></select></div>
+      <div class="field"><label for="f-vat">VAT filing</label>
+        <select class="input" id="f-vat"><option value="">All</option><option>Monthly</option><option>Quarterly</option><option>Not subject</option></select></div>
+      <label class="fp-switch"><span>Show inactive folders</span><input type="checkbox" role="switch" id="f-inactive" /></label>
+    </section>
+    <section class="fp-sec" id="groups-sec">
+      <h3>Column groups</h3>
+      <p class="fp-hint">Columns shown in the table. Identity is always shown.</p>
+      <div id="groups" class="fp-chips" role="group" aria-label="Column groups"></div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    languageHint();
+
+    // ---------------------------------------------------------------- columns, in groups the user can show or hide
+
+    const GROUPS = [
+      { id: "identity", label: "Identity", fixed: true, cols: [
+        ["code", "Code"], ["name", "Company name"], ["type", "Type"], ["form", "Legal form"], ["ice", "ICE"], ["if", "IF"], ["manager", "Person in charge"],
+      ] },
+      { id: "legal", label: "Legal identifiers", cols: [["rc", "RC"], ["court", "RC court"], ["tp", "Taxe prof."], ["cnss", "CNSS"], ["capital", "Capital (MAD)"]] },
+      { id: "contact", label: "Contact", cols: [["contact", "Contact person"], ["city", "City"], ["phone", "Phone"], ["email", "Email"], ["lang", "Lang."]] },
+      { id: "tax", label: "Tax profile", on: true, cols: [["tax", "Profit tax"], ["vat", "VAT filing"], ["vatBasis", "VAT basis"]] },
+      { id: "acc", label: "Accounting setup", on: true, cols: [["chart", "Chart"], ["model", "Statements"], ["yearEnd", "Next closing"]] },
+      { id: "client", label: "Client app", on: true, cols: [["mobile", "Mobile access"], ["docs", "New documents"]] },
+    ];
+    const shown = new Set(GROUPS.filter((g) => g.fixed || g.on).map((g) => g.id));
+
+    const state = { view: "mine", q: "", sort: "code", dir: 1, selected: null, kpi: null };
+    const ME = "Karim Tazi"; // the demo user's colleague view: "I'm responsible for" uses Karim's folders
+    const $ = (id) => document.getElementById(id);
+
+    $("new-btn").innerHTML = `${icon("plus")} New folder`;
+    $("search-box").innerHTML = `${icon("search")}<input id="q" placeholder="Search code, name, ICE, IF, city…" />`;
+    $("refresh-btn").innerHTML = icon("refresh");
+    $("export-btn").innerHTML = icon("export");
+    $("cols-btn").innerHTML = icon("columns");
+    $("lock-legend").innerHTML = `<span style="display:inline-flex;gap:4px;align-items:center">${icon("lock")} private folder</span>`;
+    [...new Set(DEMO.folders.map((f) => f.manager))].sort().forEach((m) => $("f-manager").insertAdjacentHTML("beforeend", `<option>${m}</option>`));
+
+    // ---------------------------------------------------------------- KPI strip: each tile is also a quick filter
+
+    const KPIS = [
+      { id: "active", ico: "folders", label: "active", test: (f) => f.active, sub: (n) => `of ${DEMO.folders.length} in the firm` },
+      { id: "vat", ico: "calendar", label: "VAT due 20 Jan", test: (f) => f.active && f.vatDue, sub: () => "December 2026 returns" },
+      { id: "docs", ico: "inbox", label: "with new documents", test: (f) => f.active && f.docs > 0, sub: () => `${DEMO.folders.reduce((s, f) => s + (f.active ? f.docs : 0), 0)} documents waiting` },
+      { id: "nomobile", ico: "mobile", label: "without app access", test: (f) => f.active && !f.mobile, sub: () => "invite the client" },
+    ];
+    function drawKpis() {
+      $("kpis").innerHTML = KPIS.map((k) => {
+        const n = DEMO.folders.filter(k.test).length, on = state.kpi === k.id;
+        return `<button class="fd-chip ${on ? "on" : ""} ${k.id}" data-k="${k.id}" aria-pressed="${on}" title="${on ? "Remove this filter" : k.sub(n) + " · click to show only these folders"}">${icon(k.ico)}<b>${n}</b>${k.label}${on ? icon("x", "x") : ""}</button>`;
+      }).join("");
+      $("kpis").querySelectorAll("[data-k]").forEach((b) => b.onclick = () => {
+        state.kpi = state.kpi === b.dataset.k ? null : b.dataset.k;
+        if (state.kpi) setView("all");
+        drawKpis(); draw();
+      });
+    }
+
+    // ---------------------------------------------------------------- column group choice
+
+    function drawGroups() {
+      $("groups").innerHTML = GROUPS.map((g) => `
+        <label class="opt" ${g.fixed ? 'title="Always shown"' : ""}><input type="checkbox" data-g="${g.id}" ${shown.has(g.id) ? "checked" : ""} ${g.fixed ? "disabled" : ""}/><span>${g.label}</span>
+        <span class="count">${g.cols.length}</span></label>`).join("");
+      $("groups").querySelectorAll("[data-g]").forEach((c) => c.onchange = () => {
+        c.checked ? shown.add(c.dataset.g) : shown.delete(c.dataset.g);
+        draw();
+      });
+    }
+
+    // ---------------------------------------------------------------- the grid
+
+    function cell(f, key) {
+      switch (key) {
+        case "code": return `<td class="code">${f.code}${f.private ? ` <span title="Private folder" class="faint">${icon("lock")}</span>` : ""}</td>`;
+        case "type": return `<td><span class="tag">${f.type === "Legal" ? "PM" : "PP"}</span></td>`;
+        case "ice": case "if": case "rc": case "tp": case "cnss": return `<td class="mono">${f[key] || `<span class="faint">—</span>`}</td>`;
+        case "capital": return `<td class="num mono">${f.capital || `<span class="faint">—</span>`}</td>`;
+        case "tax": return `<td>${f.tax === "Not subject" ? `<span class="faint">Not subject</span>` : `<span class="badge ${f.tax === "IS" ? "info" : "outline"}">${f.tax}</span>`}</td>`;
+        case "vat": return `<td>${f.vat === "Not subject" ? `<span class="faint">Not subject</span>` : f.vat}${f.vatDue ? ` <span class="badge warn" title="December 2026 return due 20 Jan">due</span>` : ""}</td>`;
+        case "vatBasis": return `<td>${f.vatBasis || `<span class="faint">—</span>`}</td>`;
+        case "chart": return `<td>${f.chart} <span class="faint">(${f.length})</span></td>`;
+        case "mobile": return `<td>${f.mobile ? `<span class="badge ok">${icon("check")} Yes</span>` : `<span class="badge">No</span>`}</td>`;
+        case "docs": return `<td class="num">${f.docs ? `<span class="badge warn">${f.docs} new</span>` : `<span class="faint">0</span>`}</td>`;
+        case "name": return `<td title="${f.name}">${f.name}</td>`;
+        default: return `<td>${f[key] || `<span class="faint">—</span>`}</td>`;
+      }
+    }
+
+    function rows() {
+      const q = state.q.toLowerCase();
+      const v = (id) => $(id).value;
+      let list = DEMO.folders.filter((f) => {
+        if (!$("f-inactive").checked && !f.active) return false;
+        if (state.view === "mine" && !f.fav) return false;
+        if (state.view === "responsible" && f.manager !== ME) return false;
+        if (v("f-manager") && f.manager !== v("f-manager")) return false;
+        if (v("f-type") && f.type !== v("f-type")) return false;
+        if (v("f-tax") && f.tax !== v("f-tax")) return false;
+        if (v("f-vat") && f.vat !== v("f-vat")) return false;
+        if (state.kpi && !KPIS.find((k) => k.id === state.kpi).test(f)) return false;
+        return !q || `${f.code} ${f.name} ${f.ice} ${f.if} ${f.city} ${f.rc}`.toLowerCase().includes(q);
+      });
+      return list.sort((a, b) => String(a[state.sort]).localeCompare(String(b[state.sort]), "fr", { numeric: true }) * state.dir);
+    }
+
+    function draw() {
+      const groups = GROUPS.filter((g) => shown.has(g.id));
+      const list = rows();
+      const head1 = `<tr><th class="group" style="border-left:0"></th>${groups.map((g, i) => `<th class="group ${i ? "edge" : ""}" colspan="${g.cols.length}" style="${i ? "" : "border-left:0"}">${g.label}</th>`).join("")}<th class="group"></th></tr>`;
+      const head2 = `<tr><th style="width:30px"></th>${groups.map((g, gi) => g.cols.map(([k, l], ci) =>
+        `<th data-sort="${k}" class="${["docs", "capital"].includes(k) ? "num" : ""} ${gi && !ci ? "edge" : ""}">${l}${state.sort === k ? `<span class="sort">${state.dir > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("")).join("")}<th style="width:40px"></th></tr>`;
+      const body = list.map((f) => `
+        <tr data-code="${f.code}" class="${f.active ? "" : "inactive"} ${state.selected === f.code ? "selected" : ""}">
+          <td><span class="star ${f.fav ? "on" : ""}" data-star="${f.code}" title="${f.fav ? "Remove from my list" : "Add to my list"}">${icon("star")}</span></td>
+          ${groups.map((g, gi) => g.cols.map(([k], ci) => {
+            const c = cell(f, k);
+            return gi && !ci ? c.replace("<td", '<td class="edge"').replace('class="edge" class="', 'class="edge ') : c;
+          }).join("")).join("")}
+          <td><button class="icon-btn" data-more="${f.code}" style="width:26px;height:26px" title="Actions">${icon("more")}</button></td>
+        </tr>`).join("");
+      $("grid").innerHTML = `<thead>${head1}${head2}</thead><tbody>${body || `<tr><td colspan="40" class="empty">No folder matches these filters.</td></tr>`}</tbody>`;
+
+      const total = DEMO.folders.length;
+      $("count").textContent = `${list.length} shown · ${total} in the firm`;
+      $("count-n").textContent = list.length;
+      $("active-filter").innerHTML = "";
+      if (state.selected && !list.some((f) => f.code === state.selected)) select(null);
+      const used = ["f-manager", "f-type", "f-tax", "f-vat"].filter((id) => $(id).value).length + $("f-inactive").checked + !!state.q;
+      setFilterState({ count: used, shown: `${list.length} of ${total} folders shown`, onClear: clearFilters });
+
+      $("grid").querySelectorAll("th[data-sort]").forEach((th) => th.onclick = () => {
+        state.dir = state.sort === th.dataset.sort ? -state.dir : 1;
+        state.sort = th.dataset.sort;
+        draw();
+      });
+      $("grid").querySelectorAll("tbody tr[data-code]").forEach((tr) => {
+        tr.onclick = (e) => {
+          if (e.target.closest("[data-star],[data-more]")) return;
+          select(tr.dataset.code);
+        };
+        tr.ondblclick = () => (location.href = `folder.html?code=${tr.dataset.code}`);
+      });
+      $("grid").querySelectorAll("[data-star]").forEach((s) => s.onclick = () => {
+        const f = DEMO.folders.find((x) => x.code === s.dataset.star);
+        f.fav = !f.fav;
+        toast(f.fav ? `${f.code} added to My list.` : `${f.code} removed from My list.`);
+        draw();
+      });
+      $("grid").querySelectorAll("[data-more]").forEach((b) => b.onclick = (e) => {
+        e.stopPropagation();
+        const f = DEMO.folders.find((x) => x.code === b.dataset.more);
+        showMenu(b, `
+          <a class="item" href="folder.html?code=${f.code}">${icon("folder")} Open folder</a>
+          <a class="item" href="folder.html?code=${f.code}&tab=client">${icon("mobile")} Mobile app access</a>
+          <button class="item" data-demo="Would open the folder's third parties.">${icon("users")} Third parties</button>
+          <button class="item" data-demo="Would show this folder's history in the audit log.">${icon("history")} History</button>
+          <div class="sep"></div>
+          <button class="item" data-demo="Folders are deactivated, never deleted (CNC opinion no. 24).">${f.active ? icon("lock") + " Deactivate" : icon("refresh") + " Reactivate"}</button>`,
+          { align: "right", width: 230 });
+      });
+    }
+
+    // ---------------------------------------------------------------- the selected row's actions, in the toolbar
+    $("edit-btn").innerHTML = `${icon("edit")} Edit`;
+    $("mobile-btn").innerHTML = icon("mobile");
+    $("hist-btn").innerHTML = icon("history");
+    $("sel-more").innerHTML = icon("more");
+    function select(code) {
+      state.selected = code;
+      $("grid").querySelectorAll("tbody tr").forEach((x) => x.classList.toggle("selected", x.dataset.code === code));
+      const f = DEMO.folders.find((x) => x.code === code);
+      $("sel-actions").classList.toggle("off", !f);
+      $("sel-name").innerHTML = f ? `<b>${f.code}</b>` : "No folder selected";
+      $("edit-btn").href = f ? `folder.html?code=${f.code}` : "#";
+      $("mobile-btn").href = f ? `folder.html?code=${f.code}&tab=client` : "#";
+      ["edit-btn", "mobile-btn", "hist-btn", "sel-more"].forEach((id) => $(id).toggleAttribute("aria-disabled", !f));
+    }
+    $("sel-actions").addEventListener("click", (e) => { if (!state.selected && e.target.closest("a,button")) { e.preventDefault(); toast("Select a folder in the table first."); } }, true);
+    $("hist-btn").onclick = () => state.selected && toast(`Would show ${state.selected}'s history in the audit log.`);
+    $("sel-more").onclick = (e) => {
+      if (!state.selected) return;
+      e.stopPropagation();
+      const f = DEMO.folders.find((x) => x.code === state.selected);
+      showMenu(e.currentTarget, `
+        <a class="item" href="folder.html?code=${f.code}">${icon("folder")} Open folder</a>
+        <button class="item" data-demo="Would open the folder's third parties.">${icon("users")} Third parties</button>
+        <button class="item" data-star-sel>${icon("star")} ${f.fav ? "Remove from my list" : "Add to my list"}</button>
+        <div class="sep"></div>
+        <button class="item" data-demo="Folders are deactivated, never deleted (CNC opinion no. 24).">${f.active ? icon("lock") + " Deactivate" : icon("refresh") + " Reactivate"}</button>`, { align: "right", width: 230 });
+      document.querySelector("[data-star-sel]").onclick = () => { f.fav = !f.fav; closeMenu(); toast(f.fav ? `${f.code} added to My list.` : `${f.code} removed from My list.`); draw(); };
+    };
+
+    function setView(v) {
+      state.view = v;
+      $("view-switch").querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+    }
+
+    $("view-switch").querySelectorAll("[data-view]").forEach((b) => b.onclick = () => { setView(b.dataset.view); state.kpi = null; drawKpis(); draw(); });
+    $("q").oninput = (e) => { state.q = e.target.value; draw(); };
+    ["f-manager", "f-type", "f-tax", "f-vat", "f-inactive"].forEach((id) => ($(id).onchange = draw));
+    function clearFilters() {
+      ["f-manager", "f-type", "f-tax", "f-vat"].forEach((id) => ($(id).value = ""));
+      $("f-inactive").checked = false; state.kpi = null; state.q = ""; $("q").value = "";
+      drawKpis(); draw();
+    }
+    $("refresh-btn").onclick = () => toast("List refreshed.");
+    $("export-btn").onclick = () => toast("Would save the list, as shown, to an Excel file (feature REP-02).");
+    $("cols-btn").onclick = () => {
+      toggleFilters(true);
+      $("groups-sec").scrollIntoView({ block: "nearest" });
+      $("groups-sec").classList.add("pulse"); setTimeout(() => $("groups-sec").classList.remove("pulse"), 3300);
+    };
+
+    drawKpis(); drawGroups(); draw();
+    select(null);
+  </script>
+</body>
+</html>

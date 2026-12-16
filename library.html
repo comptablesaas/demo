@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Document library · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- COM-02 · spec: product/docs/II. Gestion/2. Communication client/2. Gestion de la bibliotheque.md -->
+<body data-page="library">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="section-title"><h3 style="margin:0">Latest documents</h3><p id="latest-sub"></p></div>
+    <div class="lib-latest" id="latest"></div>
+    <div class="grid-card" style="margin-top:16px">
+      <div class="table-wrap" style="max-height:calc(100vh - 420px);min-height:240px"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a document to see it · the eye switch decides what the client sees in the app</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter the library">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Title, comment or keyword" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Category</h3>
+      <div class="fp-chips" id="f-cat"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Client sees it</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-vis" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-vis" value="1" /><span>Visible in the app</span></label>
+        <label class="opt"><input type="radio" name="f-vis" value="0" /><span>Firm only</span></label>
+      </div>
+      <label class="fp-switch"><span>Only documents added automatically</span><input type="checkbox" role="switch" id="f-auto" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const LIB = GES.library, F = DEMO.currentFolder();
+    const CATS = ["VAT", "Annual accounts", "Certificates", "Company documents", "Internal"];
+    const CAT_LABEL = { VAT: "VAT returns", "Annual accounts": "Annual accounts and tax returns", Certificates: "Certificates", "Company documents": "Company documents", Internal: "Internal (firm only)" };
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    let seq = LIB.length;
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Client communication", title: `Document library <span class="later-tag">After V1</span>`, sub: "what the firm keeps for the client, and shares in the app",
+      actions: `<button class="btn primary" id="add-btn">${icon("plus")} Add a document</button>` });
+    $("f-cat").innerHTML = `<label class="opt"><input type="radio" name="f-cat" value="" checked /><span>All</span></label>` + CATS.map((c) => `<label class="opt"><input type="radio" name="f-cat" value="${c}" /><span>${CAT_LABEL[c]}</span></label>`).join("");
+
+    const thumb = (d) => `<div class="paper lib-thumb"><div class="p-from"><b>${d.cat === "VAT" ? "Direction Générale des Impôts" : d.cat === "Certificates" && d.title.includes("CNSS") ? "CNSS" : esc(F.name)}</b></div>
+      <div class="p-title">${esc(d.title.split("·")[0].toUpperCase())}</div><div class="lib-lines"><i></i><i></i><i style="width:60%"></i></div></div>`;
+    const eye = (d) => `<label class="lib-eye" title="${d.visible ? "The client sees it in the app" : "Firm only"}"><input type="checkbox" data-vis="${d.id}" ${d.visible ? "checked" : ""} aria-label="Visible to the client" />${icon(d.visible ? "eye" : "lock")}<span>${d.visible ? "Client" : "Firm"}</span></label>`;
+
+    function latest() {
+      const ls = [...LIB].sort((a, b) => b.date - a.date).slice(0, 5);
+      $("latest-sub").textContent = `${LIB.filter((d) => d.visible).length} of ${LIB.length} documents are visible to ${F.contact} in the app`;
+      $("latest").innerHTML = ls.map((d) => `<button class="lib-card" data-open="${d.id}">${thumb(d)}<span class="lib-t">${esc(d.title)}</span><span class="muted">${dmy(d.date)} · ${d.visible ? "visible to the client" : "firm only"}</span></button>`).join("");
+      $("latest").querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => open(LIB.find((d) => d.id === b.dataset.open))));
+    }
+
+    const grid = makeGrid($("grid"), {
+      key: (d) => d.id, sort: "date", dir: -1, groupBy: (d) => CAT_LABEL[d.cat], groupOrder: CATS.map((c) => CAT_LABEL[c]),
+      onOpen: (d) => open(d),
+      columns: [
+        { key: "title", label: "Document", sort: (d) => d.title, render: (d) => `${icon("doc", "sm-ico")} <b>${esc(d.title)}</b>${d.comment ? `<span class="sub-line">${esc(d.comment)}</span>` : ""}` },
+        { key: "date", label: "Date", sort: (d) => +d.date, render: (d) => dmy(d.date) },
+        { key: "tags", label: "Keywords", sortable: false, render: (d) => d.tags.map((t) => `<span class="badge outline">${esc(t)}</span>`).join(" ") },
+        { key: "by", label: "Added by", sort: (d) => d.by, render: (d) => (d.auto ? `<span class="badge info" title="Added when the VAT return was marked as filed">${icon("refresh")} Automatically</span>` : d.by) },
+        { key: "size", label: "Size", num: true, sortable: false, render: (d) => d.size },
+        { key: "vis", label: "Client sees it", sort: (d) => +d.visible, render: eye },
+      ],
+    });
+
+    function draw() {
+      const q = $("fq").value.trim().toLowerCase(), cat = chipValue("f-cat"), vis = chipValue("f-vis"), auto = $("f-auto").checked;
+      const rows = LIB.filter((d) => (!cat || d.cat === cat) && (!vis || d.visible === (vis === "1")) && (!auto || d.auto) && (!q || `${d.title} ${d.comment} ${d.tags.join(" ")}`.toLowerCase().includes(q)));
+      const shown = grid.render(rows);
+      $("grid").querySelectorAll("[data-vis]").forEach((c) => (c.onchange = () => setVisible(LIB.find((d) => d.id === c.dataset.vis), c.checked)));
+      latest();
+      $("count").textContent = `${shown.length} of ${LIB.length} documents`;
+      const used = !!q + !!cat + !!vis + auto;
+      setFilterState({ count: used, shown: `${shown.length} documents shown`, onClear: () => { $("fq").value = ""; chipReset("f-cat", "f-vis"); $("f-auto").checked = false; draw(); } });
+    }
+
+    function setVisible(d, on) {
+      if (on && d.cat === "Internal") { toast("Internal documents stay with the firm. Move it to another category first."); draw(); return; }
+      d.visible = on; toast(on ? `${F.contact} now sees “${d.title}” in the app.` : `“${d.title}” is now for the firm only.`); draw();
+    }
+
+    function open(d) {
+      const o = showDrawer(`
+        <div class="form-head"><span class="folder-badge">${icon("doc")}</span><div class="ttl"><h2>${esc(d.title)}</h2><div class="muted">${CAT_LABEL[d.cat]} · ${dmy(d.date)} · ${d.size}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button></div>
+        <div class="body">
+          <div class="section lib-preview">${thumb(d)}</div>
+          <div class="section">
+            <div class="kv"><span class="muted">File</span><span class="mono">${esc(d.file)}</span></div>
+            <div class="kv"><span class="muted">Comment</span><span>${esc(d.comment) || "—"}</span></div>
+            <div class="kv"><span class="muted">Keywords</span><span>${d.tags.map((t) => `<span class="badge outline">${esc(t)}</span>`).join(" ") || "—"}</span></div>
+            <div class="kv"><span class="muted">Added by</span><span>${d.auto ? "Automatically, when the return was marked as filed" : d.by}</span></div>
+            <label class="fp-switch" style="margin-top:12px"><span>${d.cat === "Internal" ? "Internal: never shown to the client" : `Visible to ${esc(F.contact)} in the mobile app`}</span><input type="checkbox" role="switch" id="d-vis" ${d.visible ? "checked" : ""} ${d.cat === "Internal" ? "disabled" : ""} /></label>
+          </div>
+        </div>
+        <div class="form-foot"><button class="btn danger" id="d-del">${icon("trash")} Delete</button><span class="grow"></span>
+          <button class="btn" data-demo="Downloaded (demo: no file).">${icon("export")} Download</button><button class="btn primary" data-close>Close</button></div>`);
+      o.querySelector("#d-vis").onchange = (e) => setVisible(d, e.target.checked);
+      o.querySelector("#d-del").onclick = () => { LIB.splice(LIB.indexOf(d), 1); closeDialog(); toast(`“${d.title}” deleted. ${d.visible ? "It disappears from the client's app too." : ""}`); draw(); };
+    }
+
+    function addDialog() {
+      const o = showDialog(`
+        <div class="dialog-head"><h2>Add a document · ${F.code}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <label class="drop-zone" style="margin:0"><input type="file" hidden id="a-file" />${icon("export")}<span id="a-fname"><b>Choose a file</b> or drop it here · PDF up to 20 MB</span></label>
+          <div class="grid-2">
+            <div class="field"><label for="a-cat">Category</label><select class="input" id="a-cat">${CATS.map((c) => `<option value="${c}">${CAT_LABEL[c]}</option>`).join("")}</select></div>
+            <div class="field"><label for="a-date">Date</label><input class="input mono" id="a-date" value="16/12/2026" /></div>
+            <div class="field span-2"><label for="a-title">Title <span class="req">*</span></label><input class="input" id="a-title" placeholder="e.g. Attestation de régularité fiscale" /></div>
+            <div class="field span-2"><label for="a-com">Comment</label><input class="input" id="a-com" placeholder="What it is for, until when it is valid…" /></div>
+            <div class="field span-2"><label for="a-tags">Keywords</label><input class="input" id="a-tags" placeholder="Separated by commas" /></div>
+          </div>
+          <label class="fp-switch"><span>Visible to ${esc(F.contact)} in the mobile app</span><input type="checkbox" role="switch" id="a-vis" checked /></label>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="a-ok">${icon("plus")} Add</button></div>`);
+      o.querySelector("#a-file").onchange = (e) => { const f = e.target.files[0]; if (f) { o.querySelector("#a-fname").textContent = f.name; if (!o.querySelector("#a-title").value) o.querySelector("#a-title").value = f.name.replace(/\.\w+$/, ""); } };
+      o.querySelector("#a-cat").onchange = (e) => { const v = o.querySelector("#a-vis"); v.disabled = e.target.value === "Internal"; if (v.disabled) v.checked = false; };
+      o.querySelector("#a-ok").onclick = () => {
+        const t = o.querySelector("#a-title");
+        if (!t.value.trim()) { t.classList.add("error"); t.focus(); return; }
+        const [dd, mm, yy] = o.querySelector("#a-date").value.split("/").map(Number);
+        LIB.push({ id: "L" + ++seq, cat: o.querySelector("#a-cat").value, title: t.value.trim(), date: new Date(yy, mm - 1, dd), comment: o.querySelector("#a-com").value, tags: o.querySelector("#a-tags").value.split(",").map((x) => x.trim()).filter(Boolean),
+          visible: o.querySelector("#a-vis").checked, by: `${DEMO.me.first} ${DEMO.me.last}`, auto: false, size: "—", file: t.value.trim().replace(/[^\w]+/g, "-") + ".pdf" });
+        closeDialog(); toast("Added to the library."); draw();
+      };
+    }
+
+    $("add-btn").onclick = addDialog;
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-cat"], [name="f-vis"], #f-auto').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Accounting documents · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- ENT-01 · spec: product/docs/I. Comptabilite/2. Saisies comptables/1. Pieces comptables.md -->
+<body data-page="documents">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 320px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a journal to post in it · <kbd>Enter</kbd> on the selected row</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter journals">
+    <section class="fp-sec">
+      <h3>Fiscal year</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-year" value="2026" checked /><span>2026</span></label>
+        <label class="opt"><input type="radio" name="f-year" value="2025" /><span>2025 · closing</span></label>
+      </div>
+      <label class="fp-switch"><span>With entries dated in a later period</span><input type="checkbox" role="switch" id="f-ahead" /></label>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Only journals with drafts</span><input type="checkbox" role="switch" id="f-drafts" /></label>
+      <label class="fp-switch"><span>Dormant journals</span><input type="checkbox" role="switch" id="f-dormant" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const E = LEDGER.entries, TYPES = ACC.journalTypes;
+    const stat = Object.fromEntries(ACC.journals.map((j) => {
+      const es = E.filter((e) => e.journal === j.code), ok = es.filter((e) => e.status === "validated");
+      const last = ok[ok.length - 1];
+      const acc = j.account && LEDGER.lines().filter((l) => l.account === j.account).reduce((t, l) => t + l.debit - l.credit, 0);
+      return [j.code, { docs: es.length ? ok.length : j.docs, drafts: es.length - ok.length, lastNum: last?.num || "", lastPeriod: last ? `${String(last.period).padStart(2, "0")}/2026` : j.last.slice(3), balance: j.account ? acc || 0 : null }];
+    }));
+    const drafts = E.filter((e) => e.status === "draft");
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Entries", title: "Accounting documents 2026",
+      sub: "choose a journal to post invoices, statements and other entries",
+      actions: `<a class="btn" href="posting.html?j=ACH&new=1">${icon("plus")} Purchase invoice</a><a class="btn primary" href="posting.html?j=VTE&new=1">${icon("plus")} Sales invoice</a>`,
+    });
+    $("kpis").innerHTML = `
+      <button class="kpi" id="k-drafts"><span class="ico warn">${icon("edit")}</span><span><span class="v">${drafts.length}</span><span class="l" style="display:block">drafts to validate</span></span></button>
+      <a class="kpi" href="inbox.html"><span class="ico">${icon("inbox")}</span><span><span class="v">${GES.docs.filter((d) => d.status === "todo").length}</span><span class="l" style="display:block">incoming documents to process</span></span></a>
+      <div class="kpi" style="cursor:default"><span class="ico ok">${icon("calendar")}</span><span><span class="v">Nov · Dec</span><span class="l" style="display:block">open periods</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("check")}</span><span><span class="v">${E.filter((e) => e.status === "validated" && e.period === 12).length}</span><span class="l" style="display:block">validated in December</span></span></div>`;
+    $("k-drafts").onclick = () => { $("f-drafts").checked = true; draw(); };
+
+    const dash = `<span class="faint">—</span>`;
+    const S = (j) => stat[j.code];
+    const grid = makeGrid($("grid"), {
+      key: (j) => j.code, sort: "code", groupBy: (j) => j.type, groupOrder: TYPES,
+      rowClass: (j) => (j.dormant ? "inactive" : ""),
+      onOpen: (j) => (location.href = `posting.html?j=${j.code}`),
+      empty: "No journal matches these filters.",
+      columns: [
+        { key: "code", label: "Code", cls: "code" },
+        { key: "name", label: "Name", render: (j) => `${j.name}${j.dormant ? ` <span class="badge outline">Dormant</span>` : ""}` },
+        { key: "lastPeriod", label: "Last period", sort: (j) => S(j).lastPeriod.split("/").reverse().join("") , render: (j) => S(j).lastPeriod },
+        { key: "lastNum", label: "Last number", cls: "mono", sort: (j) => S(j).lastNum, render: (j) => S(j).lastNum || dash },
+        { key: "account", label: "Account", cls: "mono", render: (j) => j.account || dash },
+        { key: "balance", label: "Balance", num: true, sort: (j) => S(j).balance ?? -1e12, title: "Book balance of the bank or cash account",
+          render: (j) => (S(j).balance == null ? dash : `<span class="${S(j).balance < 0 ? "neg" : ""}">${mad(S(j).balance)}</span>`) },
+        { key: "docs", label: "Documents", num: true, sort: (j) => S(j).docs, render: (j) => S(j).docs },
+        { key: "drafts", label: "Drafts", num: true, sort: (j) => S(j).drafts, render: (j) => (S(j).drafts ? `<span class="badge warn">${S(j).drafts}</span>` : dash) },
+        { key: "go", label: "", sortable: false, render: (j) => `<a class="btn sm" href="posting.html?j=${j.code}">Open</a>` },
+      ],
+    });
+
+    function draw() {
+      const y = chipValue("f-year");
+      const rows = ACC.journals.filter((j) => ($("f-dormant").checked || !j.dormant) && (!$("f-drafts").checked || S(j).drafts));
+      const list = grid.render(y === "2026" ? rows : rows.filter((j) => j.type === "Closing" || j.type === "Miscellaneous"));
+      $("count").textContent = `${list.length} journals · fiscal year ${y}${y === "2025" ? " (only the closing period is open)" : ""}`;
+      const used = (y !== "2026") + $("f-ahead").checked + $("f-drafts").checked + $("f-dormant").checked;
+      setFilterState({ count: used, shown: `${list.length} journals shown`, onClear: () => {
+        chipReset("f-year"); ["f-ahead", "f-drafts", "f-dormant"].forEach((id) => ($(id).checked = false)); draw();
+      } });
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.target.closest("input, textarea, select, button, a")) return;
+      const sel = $("grid").querySelector("tr.selected");
+      if (sel) location.href = `posting.html?j=${sel.dataset.k}`;
+    });
+    document.querySelectorAll('[name="f-year"], #f-ahead, #f-drafts, #f-dormant').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

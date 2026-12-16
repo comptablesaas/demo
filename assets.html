@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Fixed assets · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- ENT-02 · spec: product/docs/I. Comptabilite/2. Saisies comptables/2. Gestion des immobilises.md -->
+<body data-page="assets">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div id="pending"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="toolbar">
+        <div class="btn-group" role="group" aria-label="View">
+          <button class="btn sm on" data-view="register">Register</button>
+          <button class="btn sm" data-view="years">Movements by year</button>
+        </div>
+        <span class="grow"></span>
+        <label class="fp-switch" id="fc-wrap" style="display:none;gap:8px"><span>With the next 5 years</span><input type="checkbox" role="switch" id="f-fc" /></label>
+      </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 360px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span id="foot-hint">Double-click an asset to see its depreciation plan</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter fixed assets">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Key, description or account" aria-label="Search assets" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Category</h3>
+      <div class="fp-chips" id="cat-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Fully depreciated assets</span><input type="checkbox" role="switch" id="f-full" checked /></label>
+      <label class="fp-switch"><span>Sold or scrapped assets</span><input type="checkbox" role="switch" id="f-gone" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const FA = ACC.fixedAssets, Y = 2026;
+    const CATS = { "2332": "Equipment", "2340": "Vehicles", "2351": "Furniture", "2355": "IT" };
+    const cat = (a) => CATS[a.account.slice(0, 4)] || "Other";
+    const iso = (s) => s.split("-").reverse().join("/");
+    const at = (a, yr) => {       // position at the end of a year
+      const p = ACC.depPlan(a), row = p.find((r) => r.year === yr), last = p[p.length - 1];
+      const gone = a.disposed && +a.disposed.slice(0, 4) <= yr;
+      if (row) return { dep: row.dep, acc: row.close, nbv: gone ? 0 : row.nbv, gone };
+      return yr < p[0].year ? { dep: 0, acc: 0, nbv: 0, before: true } : { dep: 0, acc: last.close, nbv: gone ? 0 : last.nbv, gone };
+    };
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Entries", title: "Fixed assets",
+      sub: "the register, depreciation plans and the year's depreciation entry",
+      actions: `<button class="btn" id="post-btn">${icon("calc")} Post ${Y} depreciation</button><button class="btn primary" id="add-btn">${icon("plus")} New asset</button>`,
+    });
+    $("cat-chips").innerHTML = [["", "All"], ...Object.values(CATS).map((c) => [c, c])].map(([v, l], i) => `<label class="opt"><input type="radio" name="f-cat" value="${v}" ${i ? "" : "checked"} /><span>${l}</span></label>`).join("");
+
+    const P = ACC.pendingAssets;
+    $("pending").innerHTML = P.length ? `<div class="notice warn" style="margin-bottom:14px">${icon("alert")}<span><b>${P.length} purchases are waiting to be registered.</b> They were posted on a class 2 account: ${P.map((p) => `${p.label} (${mad(p.amount)} MAD, ${p.supplier})`).join(" and ")}. <a href="#" id="reg-pending">Register them</a></span></div>` : "";
+    const live = FA.filter((a) => !a.disposed), A = live.map((a) => at(a, Y));
+    $("kpis").innerHTML = `
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("layers")}</span><span><span class="v">${live.length}</span><span class="l" style="display:block">assets in use</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("wallet")}</span><span><span class="v mono">${mad(live.reduce((t, a) => t + a.cost, 0), { dec: 0 })}</span><span class="l" style="display:block">gross value</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("calc")}</span><span><span class="v mono">${mad(A.reduce((t, x) => t + x.dep, 0), { dec: 0 })}</span><span class="l" style="display:block">depreciation ${Y}</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico ok">${icon("check")}</span><span><span class="v mono">${mad(A.reduce((t, x) => t + x.nbv, 0), { dec: 0 })}</span><span class="l" style="display:block">net book value at 31/12/${Y}</span></span></div>`;
+
+    let view = "register";
+    const dash = `<span class="faint">—</span>`;
+    const reg = makeGrid($("grid"), {
+      key: (a) => a.key, sort: "acquired", totals: true, groupBy: cat, groupOrder: Object.values(CATS),
+      rowClass: (a) => (a.disposed ? "inactive" : ""), onOpen: (a) => openAsset(a), empty: "No asset matches these filters.",
+      columns: [
+        { key: "key", label: "Key", cls: "code" },
+        { key: "label", label: "Description", render: (a) => `${a.label}${a.disposed ? ` <span class="badge outline">Sold ${iso(a.disposed)}</span>` : at(a, Y).nbv < 0.005 ? ` <span class="badge outline">Fully depreciated</span>` : ""}${a.vehicle ? `<span class="sub-line"><a href="vehicles.html">Vehicle ${a.vehicle}</a></span>` : ""}` },
+        { key: "account", label: "Account", cls: "mono" },
+        { key: "acquired", label: "Acquired", render: (a) => iso(a.acquired) },
+        { key: "cost", label: "Cost", num: true, render: (a) => mad(a.cost), total: (rs) => mad(rs.filter((a) => !a.disposed).reduce((t, a) => t + a.cost, 0)) },
+        { key: "rate", label: "Rate", num: true, render: (a) => `${a.rate} %`, title: "Straight line" },
+        { key: "dep", label: `Depreciation ${Y}`, num: true, sort: (a) => at(a, Y).dep, render: (a) => (at(a, Y).dep ? mad(at(a, Y).dep) : dash), total: (rs) => mad(rs.reduce((t, a) => t + at(a, Y).dep, 0)) },
+        { key: "acc", label: "Total depreciation", num: true, sort: (a) => at(a, Y).acc, render: (a) => mad(at(a, Y).acc), total: (rs) => mad(rs.filter((a) => !a.disposed).reduce((t, a) => t + at(a, Y).acc, 0)) },
+        { key: "nbv", label: "Net book value", num: true, sort: (a) => at(a, Y).nbv, render: (a) => mad(at(a, Y).nbv), total: (rs) => mad(rs.reduce((t, a) => t + at(a, Y).nbv, 0)) },
+      ],
+    });
+
+    function rows({ all = false } = {}) {   // all: keep sold and fully depreciated assets (the yearly movements need them)
+      const q = ($("fq").value || "").toLowerCase(), c = chipValue("f-cat");
+      return FA.filter((a) => (!c || cat(a) === c) && (all || $("f-gone").checked || !a.disposed) && (all || $("f-full").checked || at(a, Y).nbv > 0.005)
+        && (!q || `${a.key} ${a.label} ${a.account}`.toLowerCase().includes(q)));
+    }
+
+    /** Movements by year, as in the tables of the ETIC (gross values and depreciation). */
+    function yearsTable(list) {
+      const first = Math.min(...list.map((a) => +a.acquired.slice(0, 4))), last = $("f-fc").checked ? Y + 5 : Y;
+      const out = [];
+      for (let yr = first; yr <= last; yr++) {
+        const g = (when) => list.filter((a) => +a.acquired.slice(0, 4) <= when && !(a.disposed && +a.disposed.slice(0, 4) <= when)).reduce((t, a) => t + a.cost, 0);
+        const add = list.filter((a) => +a.acquired.slice(0, 4) === yr).reduce((t, a) => t + a.cost, 0);
+        const out_ = list.filter((a) => a.disposed && +a.disposed.slice(0, 4) === yr).reduce((t, a) => t + a.cost, 0);
+        const accAt = (when) => list.filter((a) => !(a.disposed && +a.disposed.slice(0, 4) <= when)).reduce((t, a) => t + (when < +a.acquired.slice(0, 4) ? 0 : at(a, when).acc), 0);
+        const dep = list.reduce((t, a) => t + at(a, yr).dep, 0);
+        const removed = list.filter((a) => a.disposed && +a.disposed.slice(0, 4) === yr).reduce((t, a) => t + at(a, yr).acc, 0);
+        out.push({ yr, open: g(yr - 1), add, out: out_, close: g(yr), aOpen: accAt(yr - 1), dep, removed, aClose: accAt(yr), net: g(yr) - accAt(yr), forecast: yr > Y });
+      }
+      $("grid").innerHTML = `<thead><tr><th rowspan="2">Year</th><th colspan="4" style="text-align:center;border-bottom:1px solid var(--border)">Gross value</th><th colspan="4" style="text-align:center;border-bottom:1px solid var(--border)">Depreciation</th><th rowspan="2" class="num">Net value</th></tr>
+        <tr><th class="num">Opening</th><th class="num">Added</th><th class="num">Removed</th><th class="num">Closing</th><th class="num">Opening</th><th class="num">For the year</th><th class="num">Removed</th><th class="num">Closing</th></tr></thead>
+        <tbody>${out.reverse().map((r) => `<tr class="${r.forecast ? "inactive" : ""} ${r.yr === Y ? "selected" : ""}"><td>${r.yr}${r.forecast ? ` <span class="badge outline">Forecast</span>` : ""}</td>${[r.open, r.add, r.out, r.close, r.aOpen, r.dep, r.removed, r.aClose, r.net].map((v) => `<td class="num mono">${v ? mad(v) : dash}</td>`).join("")}</tr>`).join("")}</tbody>`;
+      return out.length;
+    }
+
+    function draw() {
+      const list = rows();
+      $("fc-wrap").style.display = view === "years" ? "" : "none";
+      if (view === "register") { reg.render(list); $("foot-hint").textContent = "Double-click an asset to see its depreciation plan"; }
+      else { yearsTable(rows({ all: true })); $("foot-hint").textContent = "Feeds the fixed asset and depreciation tables of the ETIC"; }
+      $("count").textContent = `${list.length} of ${FA.length} assets`;
+      const used = !!$("fq").value + !!chipValue("f-cat") + !$("f-full").checked + $("f-gone").checked;
+      setFilterState({ count: used, shown: `${list.length} of ${FA.length} assets shown`, onClear: () => {
+        $("fq").value = ""; chipReset("f-cat"); $("f-full").checked = true; $("f-gone").checked = false; draw();
+      } });
+    }
+
+    // ---------------------------------------------------------------- one asset
+    function openAsset(a, pending) {
+      const isNew = !a;
+      a = a || { key: "IMM-0012", label: pending?.label || "", account: pending?.account || "23320000", acquired: "2026-12-01", cost: pending?.amount || 0, rate: 10, supplier: pending?.supplier || "" };
+      const plan = isNew ? [] : ACC.depPlan(a);
+      showDrawer(`
+        <div class="form-head">
+          <span class="folder-badge">${icon("layers")}</span>
+          <div class="ttl"><h2>${isNew ? "New fixed asset" : a.label}</h2><div class="muted">${isNew ? (pending ? `From purchase ${pending.ref}` : "Usually created from a purchase on a class 2 account") : `${a.key} · ${cat(a)}`}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button>
+        </div>
+        <div class="body">
+          <div class="section"><div class="grid-2">
+            <div class="field"><label>Key</label><input class="input mono" value="${a.key}" readonly /></div>
+            <div class="field"><label>Description <span class="req">*</span></label><input class="input" value="${a.label}" /></div>
+            <div class="field"><label>Account</label><input class="input mono" value="${a.account}" list="fa-acc" /><datalist id="fa-acc">${ACC.chart.filter((x) => x.level === 4 && x.number.startsWith("23")).map((x) => `<option value="${x.number}">${x.label}</option>`).join("")}</datalist><div class="hint">${ACC.accountLabel(a.account)}</div></div>
+            <div class="field"><label>Acquired on</label><input class="input mono" value="${iso(a.acquired)}" /><div class="hint">Depreciation starts this month.</div></div>
+            <div class="field"><label>Cost excl. recoverable VAT</label><input class="input mono" value="${a.cost ? a.cost.toFixed(2) : ""}" /></div>
+            <div class="field"><label>Method</label><select class="input"><option>Straight line</option><option>Declining balance</option></select></div>
+            <div class="field"><label>Rate (%)</label><input class="input mono" value="${a.rate}" /><div class="hint">Usual: equipment 10–15, IT 15–20, vehicles 20–25, furniture 10.</div></div>
+            <div class="field"><label>Supplier</label><input class="input" value="${a.supplier || ""}" /></div>
+            ${a.vehicle ? `<div class="field span-2"><label>Vehicle</label><a href="vehicles.html">${a.vehicle}</a><div class="hint">The vehicles page computes the share above the 300,000 MAD ceiling.</div></div>` : ""}
+          </div></div>
+          ${isNew ? "" : `<div class="section"><div class="section-title"><h3>Depreciation plan</h3><p>prorata in months</p></div>
+            <div class="table-wrap" style="border:1px solid var(--border);border-radius:8px"><table class="data">
+              <thead><tr><th>Year</th><th class="num">Opening</th><th class="num">Depreciation</th><th class="num">Closing</th><th class="num">Net value</th></tr></thead>
+              <tbody>${plan.map((r) => `<tr class="${r.year === Y ? "selected" : r.year > Y ? "inactive" : ""}"><td>${r.year}</td><td class="num mono">${mad(r.open)}</td><td class="num mono">${mad(r.dep)}</td><td class="num mono">${mad(r.close)}</td><td class="num mono">${mad(r.nbv)}</td></tr>`).join("")}</tbody>
+            </table></div>
+            ${a.disposed ? `<div class="notice" style="margin-top:10px">${icon("info")}<span>Sold on ${iso(a.disposed)} for ${mad(a.price)} MAD. Net value removed through 6513, price in 7513.</span></div>` : ""}</div>`}
+        </div>
+        <div class="form-foot">
+          ${isNew || a.disposed ? "" : `<button class="btn" data-demo="The disposal dialog asks for the date and the price, then prepares the entries (demo).">Sell or scrap</button>`}
+          <span class="grow"></span>
+          <button class="btn" data-close>Cancel</button>
+          <button class="btn primary" data-demo="${isNew ? "Registered" : "Saved"} (demo: nothing is saved)." data-close>${isNew ? "Register" : "Save"}</button>
+        </div>`);
+    }
+
+    // ---------------------------------------------------------------- the year's depreciation entry
+    $("post-btn").onclick = () => {
+      const by = {};
+      FA.forEach((a) => { const d = at(a, Y).dep; if (!d) return; by[a.dep] = (by[a.dep] || 0) + d; });
+      const total = Object.values(by).reduce((t, v) => t + v, 0);
+      showDialog(`<div class="dialog-head"><h2>Depreciation ${Y}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <p class="muted" style="margin-top:0">One entry in journal AMO, dated 31/12/${Y}, from the register.</p>
+          <table class="data" style="border:1px solid var(--border);border-radius:8px"><thead><tr><th>Account</th><th>Label</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead><tbody>
+            <tr><td class="mono">61930000</td><td>${ACC.accountLabel("61930000")}</td><td class="num mono">${mad(total)}</td><td></td></tr>
+            ${Object.entries(by).map(([k, v]) => `<tr><td class="mono">${k}</td><td>${ACC.accountLabel(k)}</td><td></td><td class="num mono">${mad(v)}</td></tr>`).join("")}
+          </tbody></table>
+          <div class="notice warn" style="margin-top:10px">${icon("alert")}<span>December 2026 is open, so the entry can be posted now. Run it again after adding an asset: the previous entry is replaced, never doubled.</span></div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-demo="Depreciation entry posted in AMO (demo: nothing is saved)." data-close>Post the entry</button></div>`);
+    };
+
+    document.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => {
+      view = b.dataset.view; document.querySelectorAll("[data-view]").forEach((x) => x.classList.toggle("on", x === b)); draw();
+    }));
+    $("reg-pending")?.addEventListener("click", (e) => { e.preventDefault(); openAsset(null, P[0]); });
+    $("add-btn").onclick = () => openAsset(null);
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-cat"], #f-full, #f-gone, #f-fc').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

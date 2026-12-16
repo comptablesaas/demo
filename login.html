@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Sign in · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<body>
+  <div class="login">
+    <section class="login-art">
+      <div class="brand"><img src="assets/brand/svg/fiducompta-logo-dark.svg" alt="Fiducompta"></div>
+      <div class="pitch">
+        <h1>Your firm's accounting, folder by folder.</h1>
+        <p>For accounting firms in Morocco: CGNC chart of accounts, VAT returns and the rules of CNC opinion no. 24, built in.</p>
+        <ul id="points"></ul>
+      </div>
+      <div class="foot">Design demo · nothing you type is sent anywhere.</div>
+    </section>
+
+    <section class="login-form-side">
+      <div class="top">
+        <!-- Language: also the globe button at the bottom of the sidebar once signed in. -->
+        <button class="btn ghost" id="lang-btn" title="Language"></button>
+        <button class="btn ghost" id="theme-btn" title="Theme"></button>
+      </div>
+
+      <form class="login-box" id="form" novalidate>
+        <div>
+          <h2>Sign in</h2>
+          <p class="muted" style="margin:6px 0 0">Use the email address your firm registered for you.</p>
+        </div>
+
+        <div id="error" class="notice bad hidden"></div>
+
+        <div class="field">
+          <label for="email">Email address</label>
+          <input class="input" id="email" type="email" autocomplete="username" value="n.benali@cabinet-exemple.ma" />
+        </div>
+        <div class="field">
+          <label for="pw" style="justify-content:space-between">Password <a href="#" id="forgot" style="font-weight:500">Forgot your password?</a></label>
+          <div class="pw">
+            <input class="input" id="pw" type="password" autocomplete="current-password" value="demo-password" />
+            <button type="button" class="icon-btn" id="pw-toggle" title="Show password"></button>
+          </div>
+        </div>
+        <label class="check"><input type="checkbox" checked /> Keep me signed in on this computer</label>
+        <button class="btn primary" type="submit">Sign in</button>
+
+        <div class="hint" style="text-align:center">
+          Demo: type <b>wrong</b> as the password to see the error, or <b>locked</b> to see a locked account.
+        </div>
+      </form>
+
+      <div class="hint" style="text-align:center">Version 0.1 · © Fiducompta</div>
+    </section>
+  </div>
+
+  <script>
+    document.getElementById("points").innerHTML = [
+      "Every change recorded in the audit log",
+      "Access by folder, role and permission",
+      "Documents sent by your clients from their phone",
+    ].map((t) => `<li><span class="tick">${icon("check")}</span>${t}</li>`).join("");
+
+    const langBtn = document.getElementById("lang-btn");
+    langBtn.innerHTML = `${icon("globe")} English ${icon("down")}`;
+    langBtn.onclick = (e) => {
+      e.stopPropagation();
+      const m = showMenu(langBtn, `
+        <div class="label">Language</div>
+        <button class="item selected" data-l="en">English</button>
+        <button class="item" data-l="fr">Français</button>`, { align: "right", width: 200 });
+      m.querySelectorAll("[data-l]").forEach((b) => b.onclick = () => {
+        closeMenu();
+        toast(b.dataset.l === "fr" ? "The sign-in page would switch to French. Not applied in this demo." : "English is already the language.");
+      });
+    };
+
+    const themeBtn = document.getElementById("theme-btn");
+    const drawTheme = () => {
+      const dark = document.documentElement.dataset.theme === "dark";
+      themeBtn.innerHTML = dark ? `${icon("sun")} Light` : `${icon("moon")} Dark`;
+    };
+    themeBtn.onclick = () => { setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); drawTheme(); };
+    drawTheme();
+
+    const pw = document.getElementById("pw"), toggle = document.getElementById("pw-toggle");
+    toggle.innerHTML = icon("eye");
+    toggle.onclick = () => {
+      const show = pw.type === "password";
+      pw.type = show ? "text" : "password";
+      toggle.innerHTML = icon(show ? "eyeOff" : "eye");
+    };
+
+    document.getElementById("forgot").onclick = (e) => {
+      e.preventDefault();
+      showDialog(`
+        <div class="dialog-head"><h2>Forgot your password?</h2><button class="icon-btn" data-close>${icon("x")}</button></div>
+        <div class="dialog-body"><p style="margin:0">Ask your firm's administrator to set a new password for you.
+        They will find you in <b>Settings › Users</b>. You will choose your own password when you next sign in.</p>
+        <div class="notice">${icon("info")}<span>Email resets will come once the server can send email (feature ACC-07).</span></div></div>
+        <div class="dialog-foot"><button class="btn primary" data-close>OK</button></div>`, "sm");
+    };
+
+    document.getElementById("form").onsubmit = (e) => {
+      e.preventDefault();
+      const err = document.getElementById("error");
+      if (pw.value === "wrong") {
+        err.innerHTML = `${icon("alert")}<span>Wrong email or password. After 5 failed attempts the account is locked for 15 minutes.</span>`;
+        err.classList.remove("hidden");
+        pw.classList.add("error");
+      } else if (pw.value === "locked") {
+        err.innerHTML = `${icon("lock")}<span><b>Account locked</b> after too many failed attempts. Try again in 15 minutes, or ask your administrator.</span>`;
+        err.classList.remove("hidden");
+      } else {
+        location.href = "dashboard.html";
+      }
+    };
+  </script>
+</body>
+</html>

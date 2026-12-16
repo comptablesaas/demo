@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Payments · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- TRE-05 · spec: product/docs/II. Gestion/4. Tresorerie/5. Gestion des paiements.md -->
+<body data-page="payments">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice" id="adapt" style="margin-bottom:12px"></div>
+    <div class="grid-card">
+      <div class="toolbar" id="bar"></div>
+      <div class="table-wrap" style="max-height:calc(100vh - 300px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Invoices count as paid only when the bank statement is posted and matched, not when the file is made</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter payments">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Supplier or reference" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Status</h3>
+      <div class="fp-chips" id="f-st"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Group by</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-grp" value="file" checked /><span>Payment file</span></label>
+        <label class="opt"><input type="radio" name="f-grp" value="" /><span>No groups</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TODAY = LEDGER.TODAY, B = GES.batches, TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const BANK = ACC.journals.find((j) => j.code === "BQ1");
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const STATUS = { "File generated": "info", "Sent to the bank": "warn", Paid: "ok", Refused: "bad", Cancelled: "" };
+    let selBatch = null;
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Treasury", title: `Payments <span class="later-tag">After V1</span>`, sub: "supplier invoices paid by bulk transfer, file by file",
+      actions: `<a class="btn" href="openitems-s.html">${icon("wallet")} Supplier open items</a><button class="btn primary" id="new-btn">${icon("plus")} New payment file</button>` });
+    $("adapt").innerHTML = `${icon("info")}<div>Morocco has no common payment file like SEPA: each bank takes bulk transfers (virements de masse) in <b>its own format</b>, often CSV or fixed-width. One export per bank, added as their specifications are obtained. Worth it only if the firm pays suppliers for its clients; many small companies still pay by cheque.</div>`;
+    $("f-st").innerHTML = `<label class="opt"><input type="radio" name="f-st" value="" checked /><span>All</span></label>` + Object.keys(STATUS).map((s) => `<label class="opt"><input type="radio" name="f-st" value="${s}" /><span>${s}</span></label>`).join("");
+
+    const flat = () => B.flatMap((b) => b.lines.map((l, i) => ({ ...l, b, i })));
+    const grid = makeGrid($("grid"), {
+      key: (r) => `${r.b.id}-${r.i}`, sort: "exec", dir: -1, totals: true,
+      onSelect: (r) => { selBatch = r.b; bar(); },
+      columns: [
+        { key: "tp", label: "Supplier", sort: (r) => TP[r.tp].name, render: (r) => `<b>${esc(TP[r.tp].name)}</b>${r.note ? `<span class="sub-line neg">${esc(r.note)}</span>` : ""}` },
+        { key: "rib", label: "Paid to (RIB)", cls: "mono", render: (r) => ribFmt(r.rib) },
+        { key: "amount", label: "Amount", num: true, render: (r) => mad(r.amount), total: (rs) => mad(rs.reduce((t, r) => t + r.amount, 0)) },
+        { key: "exec", label: "Execution", sort: (r) => +r.b.exec, render: (r) => dmy(r.b.exec) },
+        { key: "status", label: "Status", sort: (r) => r.status, render: (r) => `<span class="badge ${STATUS[r.status]}">${r.status}</span>` },
+        { key: "by", label: "Made by", sort: (r) => r.b.by, render: (r) => r.b.by },
+        { key: "ref", label: "Reference", cls: "mono", render: (r) => r.ref },
+      ],
+    });
+
+    function draw() {
+      const q = $("fq").value.trim().toLowerCase(), st = chipValue("f-st"), grp = chipValue("f-grp");
+      const rows = flat().filter((r) => (!st || r.status === st) && (!q || `${TP[r.tp].name} ${r.ref} ${r.b.id}`.toLowerCase().includes(q)));
+      grid.opts.groupBy = grp ? (r) => `${r.b.id} · ${r.b.lines.length} transfer${r.b.lines.length > 1 ? "s" : ""} · ${mad(r.b.lines.reduce((t, l) => t + l.amount, 0))} MAD · ${r.b.status}` : null;
+      grid.opts.groupOrder = [...B].sort((a, b) => b.exec - a.exec).map((b) => `${b.id} · ${b.lines.length} transfer${b.lines.length > 1 ? "s" : ""} · ${mad(b.lines.reduce((t, l) => t + l.amount, 0))} MAD · ${b.status}`);
+      const shown = grid.render(rows);
+      $("count").textContent = `${shown.length} transfers in ${new Set(shown.map((r) => r.b.id)).size} files`;
+      bar();
+      const used = !!q + !!st + !grp;
+      setFilterState({ count: used, shown: `${shown.length} transfers shown`, onClear: () => { $("fq").value = ""; chipReset("f-st", "f-grp"); draw(); } });
+    }
+
+    function bar() {
+      const b = selBatch;
+      $("bar").innerHTML = b ? `<span><b>${b.id}</b> · ${b.format} · created ${dmy(b.created)}</span><span class="grow"></span>
+          <button class="btn" data-demo="${b.file} downloaded (demo: no file). Upload it on the bank's website.">${icon("export")} Download ${b.file}</button>
+          ${b.status === "File generated" ? `<button class="btn" id="b-sent">${icon("send")} Mark as sent to the bank</button><button class="btn danger" id="b-cancel">${icon("x")} Cancel the file</button>` : ""}
+          ${b.lines.some((l) => l.status === "Refused") ? `<a class="btn" href="thirdparties.html">${icon("user")} Fix the supplier's RIB</a>` : ""}`
+        : `<span class="muted">Select a transfer to act on its file</span><span class="grow"></span><span class="muted">Bank account: ${BANK.name} · ${ribFmt(BANK.rib)}</span>`;
+      const s = $("b-sent"); if (s) s.onclick = () => { b.status = "Sent to the bank"; b.lines.forEach((l) => (l.status = "Sent to the bank")); toast(`${b.id} marked as sent. It becomes Paid when the statement shows it.`); draw(); };
+      const c = $("b-cancel"); if (c) c.onclick = () => { b.status = "Cancelled"; b.lines.forEach((l) => (l.status = "Cancelled")); toast(`${b.id} cancelled. Its invoices can go in another file.`); draw(); };
+    }
+
+    // ---------------------------------------------------------------- a new payment file
+    function newBatch() {
+      const inFile = new Set(B.filter((b) => /File generated|Sent to the bank/.test(b.status)).flatMap((b) => b.lines.map((l) => l.inv)).filter(Boolean));
+      const inv = ACC.thirdParties.filter((t) => t.types.includes("S") && t.active).flatMap((t) => LEDGER.open(t.key).filter((l) => l.account === "44110000" && l.credit && l.due).map((l) => ({ t, l, key: `${l.entry.id}-${l.i}` })))
+        .sort((a, b) => a.l.due - b.l.due);
+      const why = (x) => (x.t.country !== "Morocco" ? "Foreign supplier: international transfer, outside the bulk file" : !x.t.rib ? "No RIB on the supplier's record" : inFile.has(x.key) ? "Already in a file waiting at the bank" : "");
+      const chosen = new Set(inv.filter((x) => !why(x) && x.l.due <= new Date(2026, 11, 31)).map((x) => x.key));
+      const o = showDrawer(`
+        <div class="form-head"><span class="folder-badge">${icon("bank")}</span><div class="ttl"><h2>New payment file</h2><div class="muted">${DEMO.currentFolder().name} · supplier invoices still open</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button></div>
+        <div class="body">
+          <div class="section"><div class="grid-2">
+            <div class="field"><label>Pay from</label><select class="input"><option>${BANK.name} · ${ribFmt(BANK.rib)}</option></select></div>
+            <div class="field"><label>File format</label><select class="input" id="n-fmt"><option>Banque Exemple · virements de masse (CSV)</option><option disabled>Other banks · format to obtain</option></select></div>
+            <div class="field"><label for="n-exec">Execution date</label><input class="input mono" id="n-exec" value="18/12/2026" /></div>
+            <div class="field"><label>Invoices due</label><div class="fp-chips"><label class="opt"><input type="radio" name="n-due" value="31" checked /><span>By 31/12</span></label><label class="opt"><input type="radio" name="n-due" value="15" /><span>By 15/01</span></label><label class="opt"><input type="radio" name="n-due" value="late" /><span>Overdue only</span></label></div></div>
+          </div></div>
+          <div class="section" style="padding-top:8px"><table class="data" id="n-grid"></table></div>
+        </div>
+        <div class="form-foot"><span id="n-tot"></span><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="n-ok">${icon("export")} Make the file</button></div>`);
+      const paint = () => {
+        const lim = chipValue("n-due"), until = lim === "15" ? new Date(2027, 0, 15) : lim === "late" ? new Date(TODAY.getTime() - 864e5) : new Date(2026, 11, 31);
+        const vis = inv.filter((x) => x.l.due <= until);
+        [...chosen].forEach((k) => { if (!vis.some((x) => x.key === k)) chosen.delete(k); });
+        o.querySelector("#n-grid").innerHTML = `<thead><tr><th></th><th>Supplier</th><th>Invoice</th><th>Due</th><th class="num">Amount</th></tr></thead><tbody>${vis.map((x) => { const w = why(x); return `
+          <tr class="${w ? "inactive" : ""}"><td style="width:30px"><input type="checkbox" data-n="${x.key}" ${chosen.has(x.key) ? "checked" : ""} ${w ? "disabled" : ""} aria-label="Pay" /></td>
+          <td>${esc(x.t.name)}${w ? `<span class="sub-line">${w}</span>` : ""}</td><td class="mono">${esc(x.l.entry.ref)}</td><td class="${x.l.due < TODAY ? "neg" : ""}">${dmy(x.l.due)}</td><td class="num mono">${mad(x.l.credit)}</td></tr>`; }).join("") || `<tr><td colspan="5" class="empty">No invoice falls due by then.</td></tr>`}</tbody>`;
+        o.querySelectorAll("[data-n]").forEach((c) => (c.onchange = () => { c.checked ? chosen.add(c.dataset.n) : chosen.delete(c.dataset.n); paint(); }));
+        const sel = inv.filter((x) => chosen.has(x.key)), sup = new Set(sel.map((x) => x.t.key));
+        o.querySelector("#n-tot").innerHTML = `${sel.length} invoices · ${sup.size} transfers · <b class="mono">${mad(sel.reduce((t, x) => t + x.l.credit, 0))} MAD</b>`;
+        o.querySelector("#n-ok").disabled = !sel.length;
+      };
+      o.querySelectorAll('[name="n-due"]').forEach((r) => (r.onchange = paint));
+      o.querySelector("#n-ok").onclick = () => {
+        const sel = inv.filter((x) => chosen.has(x.key)), by = {};
+        sel.forEach((x) => (by[x.t.key] = by[x.t.key] || []).push(x));
+        const [d, m, y] = o.querySelector("#n-exec").value.split("/").map(Number), id = "VIR-2026-12-16";
+        B.push({ id, created: new Date(2026, 11, 16, 11, 30), exec: new Date(y, m - 1, d), status: "File generated", by: `${DEMO.me.first} ${DEMO.me.last}`, file: `${id}.csv`, format: o.querySelector("#n-fmt").value,
+          lines: Object.entries(by).map(([k, xs], i) => ({ tp: k, amount: r2(xs.reduce((t, x) => t + x.l.credit, 0)), rib: TP[k].rib, ref: `${id}-${String(i + 1).padStart(2, "0")} · ${xs.map((x) => x.l.entry.ref).join(", ")}`, status: "File generated", inv: xs[0].key })) });
+        closeDialog(); selBatch = B[B.length - 1];
+        toast(`${id}.csv made: upload it on the bank's website. The invoices stay open until the statement is posted and matched.`); draw();
+      };
+      paint();
+    }
+
+    $("new-btn").onclick = newBatch;
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-st"], [name="f-grp"]').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

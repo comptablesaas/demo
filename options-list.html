@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Design options · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<!-- Design options for the document tabs and the list card, used by the Settings pages. Pick one, then it becomes the shared pattern. -->
+<body data-page="options">
+  <main id="page" class="page">
+    <div class="lo-pick">
+      <div>
+        <h1>Document tabs and list card</h1>
+        <div class="muted">Four options for the Settings lists, same data in each. Click rows, tabs, the × and the + to try them.</div>
+      </div>
+      <span style="flex:1"></span>
+      <div class="btn-group" id="pick"></div>
+    </div>
+    <div class="lo-stage" id="stage"></div>
+    <p class="lo-note" id="note"></p>
+  </main>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+    // Made-up list: the charts provided with the software (standard) and the firm's own variants.
+    const CHARTS = [
+      { key: "CGNC", fr: "Code général de normalisation comptable", ar: "المدونة العامة للتطبيع المحاسبي", len: 8, country: "Morocco", version: "1992 · v3", folders: 61, std: true, accounts: 1412, changed: "02/12/2026" },
+      { key: "CGNC-SERV", fr: "CGNC · sociétés de services", ar: "المدونة العامة · شركات الخدمات", len: 8, country: "Morocco", version: "v4 · 01/2026", folders: 18, std: false, accounts: 1188, changed: "12/12/2026" },
+      { key: "CGNC-BTP", fr: "CGNC · bâtiment et travaux publics", ar: "المدونة العامة · البناء والأشغال العمومية", len: 8, country: "Morocco", version: "v2 · 03/2025", folders: 7, std: false, accounts: 1260, changed: "18/03/2025" },
+      { key: "PC-ASSO", fr: "Plan comptable des associations", ar: "المخطط المحاسبي للجمعيات", len: 8, country: "Morocco", version: "", folders: 4, std: true, accounts: 734, changed: "02/12/2026" },
+      { key: "PC-COOP", fr: "Plan comptable des coopératives", ar: "المخطط المحاسبي للتعاونيات", len: 8, country: "Morocco", version: "", folders: 3, std: true, accounts: 802, changed: "02/12/2026" },
+      { key: "PCI", fr: "Plan comptable immobilier", ar: "المخطط المحاسبي العقاري", len: 8, country: "Morocco", version: "", folders: 2, std: true, accounts: 968, changed: "02/12/2026" },
+      { key: "PCEC", fr: "Plan comptable des établissements de crédit", ar: "المخطط المحاسبي لمؤسسات الائتمان", len: 8, country: "Morocco", version: "", folders: 0, std: true, accounts: 1540, changed: "02/12/2026" },
+      { key: "PCA", fr: "Plan comptable des assurances", ar: "المخطط المحاسبي لشركات التأمين", len: 8, country: "Morocco", version: "", folders: 0, std: true, accounts: 1105, changed: "02/12/2026" },
+    ];
+    const MAXF = Math.max(...CHARTS.map((c) => c.folders));
+    const TITLE = "Standard charts of accounts";
+    const TAB_COLORS = { home: "#2b4c7e", users: "#7a3e9d", layers: "#006678", ledger: "#9a3b00", settings: "#1f6b35", calendar: "#a3173a" };
+    const SPARE = [{ ico: "settings", t: "Automatic accounts" }, { ico: "calendar", t: "Fiscal years" }];
+    let tabs = [{ ico: "home", t: "Dashboard" }, { ico: "users", t: "Users" }, { ico: "layers", t: TITLE }, { ico: "ledger", t: "Journal models" }];
+    let activeTab = TITLE, sel = "CGNC", view = "all", checked = new Set();
+
+    const OPTIONS = {
+      1: { name: "1 · Soft", note: "<b>Soft.</b> The open pages sit in a segmented track; the active one is a raised white pill. A rounded card with an icon tile, a search box with a shortcut, round icon tools and a pill button. Rows are airy, with no column lines: the French name is in bold with the Arabic name under it, the key is a small code tag, usage has a mini bar. Row actions appear on hover." },
+      2: { name: "2 · Workspace", note: "<b>Workspace</b> (like Linear or Attio). Tabs are light chips with a coloured icon square, the active one underlined in saffron. The card has saved views with counts (All · Standard · Made by the firm), Sort and Display buttons, checkboxes on each row and a dark floating bar for the selected rows (Duplicate, Export, Delete)." },
+      3: { name: "3 · Split view", note: "<b>Split view.</b> Tabs with curved corners that flow into the card, like a modern browser. The list on the left is compact, with a search and a Standard / Firm switch; the selected chart opens on the right with its figures, the folders that use it and its version history. No need to open a second page to see a chart." },
+      4: { name: "4 · Spotlight", note: "<b>Spotlight.</b> Tabs are pills; a saffron pill slides to the active one. The card opens with a tinted header: a small label, a large title and three figures. Each row is its own rounded card with a code square; the selected row gets a saffron border." },
+    };
+    let opt = new URLSearchParams(location.search).get("opt") || "1";
+    if (!OPTIONS[opt]) opt = "1";
+
+    const current = () => CHARTS.find((c) => c.key === sel);
+    const visible = () => CHARTS.filter((c) => view === "all" || (view === "std") === c.std);
+    const ib = (label, ico, extra = "") => `<button class="lo-iconbtn" title="${label}" aria-label="${label}" ${extra}>${icon(ico)}</button>`;
+    const typeChip = (c) => c.std ? `<span class="lo-type std">${icon("shield")} Standard</span>` : `<span class="lo-type firm">${icon("building")} Firm</span>`;
+    const nameCell = (c) => `<div class="lo-name"><b>${esc(c.fr)}</b><span class="lo-ar" lang="ar">${c.ar}</span></div>`;
+    const useCell = (c) => `<div class="lo-use"><span class="bar"><i style="width:${Math.round((c.folders / MAXF) * 100)}%"></i></span><b>${c.folders}</b></div>`;
+    const ABBR = { CGNC: "CG", "CGNC-SERV": "SRV", "CGNC-BTP": "BTP", "PC-ASSO": "AS", "PC-COOP": "CO", PCI: "PCI", PCEC: "EC", PCA: "PCA" };
+    const av = (c) => `<span class="lo-av ${c.std ? "" : "firm"}">${ABBR[c.key] || c.key.slice(0, 3)}</span>`;
+
+    function tabsHtml(withIcons = true) {
+      return `<div class="lo-tabs" role="tablist">${opt === "4" ? '<span class="lo-ind" id="ind"></span>' : ""}${tabs.map((t) => {
+        const on = t.t === activeTab;
+        const ico = opt === "2" ? `<span class="sq" style="background:${TAB_COLORS[t.ico]}22;color:${TAB_COLORS[t.ico]}">${icon(t.ico)}</span>` : withIcons ? icon(t.ico) : "";
+        return `<div class="lo-tab ${on ? "on" : ""}" role="tab" aria-selected="${on}" data-tab="${esc(t.t)}">${ico}<span>${esc(t.t)}</span><button class="lo-x" data-close="${esc(t.t)}" aria-label="Close ${esc(t.t)}">${icon("x")}</button></div>`;
+      }).join("")}</div>`;
+    }
+    const addTab = `<button class="lo-addtab" data-addtab title="Open a page in a new tab" aria-label="Open a page in a new tab">${icon("plus")}</button>`;
+
+    function opt1() {
+      return `<div class="lo-tabbar">${tabsHtml()}${addTab}</div>
+      <div class="lo-card">
+        <div class="lo-head">
+          <span class="lo-tile">${icon("layers")}</span>
+          <div><h2>${TITLE}</h2><div class="sub">The charts a new folder can start from · ${CHARTS.length} charts</div></div>
+          <span class="grow"></span>
+          <label class="lo-search">${icon("search")}<input placeholder="Search charts" aria-label="Search charts" /><kbd>/</kbd></label>
+          <div class="lo-tools">${ib("Save changes", "save", "disabled")}${ib("Choose columns", "columns")}${ib("Refresh", "refresh")}${ib("More", "more")}</div>
+          <button class="btn primary lo-pill">${icon("plus")} New chart</button>
+        </div>
+        <div class="lo-scroll"><table class="lo-t">
+          <thead><tr><th>Key</th><th>Name</th><th>Type</th><th>Account length</th><th>Version</th><th style="text-align:right">Folders</th><th></th></tr></thead>
+          <tbody>${CHARTS.map((c) => `<tr data-key="${c.key}" class="${c.key === sel ? "selected" : ""}">
+            <td><span class="lo-keytag lo-mono">${c.key}</span></td><td>${nameCell(c)}</td><td>${typeChip(c)}</td>
+            <td>${c.len} digits</td><td>${c.version || '<span class="muted">—</span>'}</td><td>${useCell(c)}</td>
+            <td style="text-align:right;width:80px"><span class="lo-rowact" style="display:inline-flex">${ib("Edit", "edit", c.std ? "disabled" : "")}${ib("Duplicate", "copy")}</span></td>
+          </tr>`).join("")}</tbody></table></div>
+      </div>`;
+    }
+
+    function opt2() {
+      const list = visible(), nStd = CHARTS.filter((c) => c.std).length;
+      const allChecked = list.length && list.every((c) => checked.has(c.key));
+      const anyStd = [...checked].some((k) => CHARTS.find((c) => c.key === k).std);
+      return `<div class="lo-tabbar">${tabsHtml()}${addTab}</div>
+      <div class="lo-card">
+        <div class="lo-head">
+          <div class="crumb">Settings ${icon("chevron")} Accounting</div>
+          <div class="row"><h2>${TITLE}</h2><span class="grow" style="flex:1"></span>
+            ${ib("Refresh", "refresh")}${ib("More", "more")}
+            <button class="btn primary" style="border-radius:9px">${icon("plus")} New chart</button></div>
+          <div class="views">
+            ${[["all", "All charts", CHARTS.length], ["std", "Standard", nStd], ["firm", "Made by the firm", CHARTS.length - nStd]].map(([k, l, n]) => `<button class="view ${view === k ? "on" : ""}" data-view="${k}">${l}<span class="n">${n}</span></button>`).join("")}
+            <span class="grow"></span>
+            <button class="btn ghost">${icon("search")} Search</button>
+            <button class="btn ghost">${icon("up")} Sort: Folders</button>
+            <button class="btn ghost">${icon("columns")} Display</button>
+          </div>
+        </div>
+        <div class="lo-scroll"><table class="lo-t">
+          <thead><tr><th><input type="checkbox" class="ck" data-checkall ${allChecked ? "checked" : ""} aria-label="Select all" /></th><th>Key</th><th>Name</th><th>Name (Arabic)</th><th>Type</th><th>Length</th><th>Version</th><th style="text-align:right">Folders</th><th>Last change</th></tr></thead>
+          <tbody>${list.map((c) => `<tr data-key="${c.key}" class="${checked.has(c.key) ? "checked" : ""} ${c.key === sel ? "selected" : ""}">
+            <td><input type="checkbox" class="ck" data-check="${c.key}" ${checked.has(c.key) ? "checked" : ""} aria-label="Select ${c.key}" /></td>
+            <td class="lo-mono" style="color:var(--muted)">${c.key}</td><td style="font-weight:500">${esc(c.fr)}</td>
+            <td class="lo-ar" lang="ar" style="color:var(--muted)">${c.ar}</td>
+            <td><span class="dot ${c.std ? "" : "firm"}">${c.std ? "Standard" : "Firm"}</span></td>
+            <td>${c.len}</td><td>${c.version || '<span class="muted">—</span>'}</td><td>${useCell(c)}</td><td style="color:var(--muted)">${c.changed}</td>
+          </tr>`).join("")}</tbody></table></div>
+        <div class="lo-selbar ${checked.size ? "show" : ""}">
+          <b>${checked.size} selected</b>
+          <button>${icon("copy")} Duplicate</button><button>${icon("export")} Export</button>
+          <button ${anyStd ? 'disabled title="Standard charts can\'t be deleted"' : ""}>${icon("trash")} Delete</button>
+          <span class="sep"></span><button data-clearsel aria-label="Clear the selection">${icon("x")}</button>
+        </div>
+      </div>`;
+    }
+
+    function opt3() {
+      const list = visible(), c = current();
+      const users = (DEMO.folders || []).filter((f) => f.chart === c.key).map((f) => f.code);
+      const shown = users.length ? users.slice(0, 10) : [];
+      return `${tabsHtml()}
+      <div class="lo-card">
+        <div class="lo-list">
+          <div class="lo-list-head">
+            <div class="row"><h2>${TITLE.replace("Standard c", "C")}</h2>${ib("Refresh", "refresh")}<button class="btn primary" style="border-radius:10px;height:32px">${icon("plus")} New</button></div>
+            <label class="lo-search">${icon("search")}<input placeholder="Search" aria-label="Search charts" /><kbd>/</kbd></label>
+            <div class="seg">${[["all", "All"], ["std", "Standard"], ["firm", "Firm"]].map(([k, l]) => `<button class="${view === k ? "on" : ""}" data-view="${k}">${l}</button>`).join("")}</div>
+          </div>
+          <div class="lo-items">${list.map((x) => `<div class="lo-item ${x.key === sel ? "on" : ""}" data-key="${x.key}">
+            ${av(x)}<div class="lo-name" style="min-width:0"><b>${esc(x.fr)}</b><span class="lo-mono" style="color:var(--faint);font-weight:500">${x.key}</span></div>
+            <div class="meta"><b>${x.folders}</b>folders</div></div>`).join("")}</div>
+        </div>
+        <div class="lo-detail">
+          <div class="top">${av(c)}
+            <div style="min-width:0"><h3>${esc(c.fr)}</h3><div class="ar lo-ar" lang="ar" style="unicode-bidi:plaintext;text-align:left">${c.ar}</div>
+              <div class="chips">${typeChip(c)}<span class="chip lo-mono">${c.key}</span><span class="chip">${c.len}-digit accounts</span><span class="chip">${c.country}</span>${c.version ? `<span class="chip">Version ${c.version}</span>` : ""}</div></div>
+            <div class="acts"><button class="btn">${icon("copy")} Duplicate</button><button class="btn" ${c.std ? 'disabled title="Standard charts can\'t be changed: duplicate it first"' : ""}>${icon("edit")} Edit</button>${ib("More", "more")}</div>
+          </div>
+          <div class="stats">
+            <div class="stat"><span>Folders using it</span><b>${c.folders}</b><small>${Math.round((c.folders / 95) * 100)}% of the firm's folders</small></div>
+            <div class="stat"><span>Accounts</span><b>${c.accounts.toLocaleString("en-US")}</b><small>classes 1 to 8</small></div>
+            <div class="stat"><span>Last change</span><b>${c.changed}</b><small>${c.std ? "update of the software" : "by Karim Tazi"}</small></div>
+          </div>
+          <div class="two">
+            <div><h4>Folders using this chart</h4>${c.folders ? `<div class="flist">${shown.map((f) => `<span>${f}</span>`).join("")}${c.folders > shown.length ? `<span>+ ${c.folders - shown.length} more</span>` : ""}</div>` : `<div class="muted" style="font-size:12.5px">No folder uses it yet.</div>`}</div>
+            <div><h4>History</h4><ul class="tl">
+              <li>${c.std ? "Updated with the software" : "12 accounts added (class 6)"}<small>${c.changed}</small></li>
+              <li>${c.std ? "New sub-accounts for VAT on services" : "Duplicated from CGNC"}<small>${c.std ? "15/01/2026" : "10/01/2025"}</small></li>
+              <li>Created<small>${c.std ? "01/09/2024 · with the software" : "10/01/2025 · Nadia Benali"}</small></li>
+            </ul></div>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    function opt4() {
+      const nStd = CHARTS.filter((c) => c.std).length, nF = CHARTS.reduce((s, c) => s + c.folders, 0);
+      return `<div class="lo-tabbar">${tabsHtml()}${addTab}</div>
+      <div class="lo-card">
+        <div class="lo-hero">
+          <div><div class="eyebrow">Settings · Accounting</div><h2>${TITLE}</h2>
+            <div class="metrics"><div><b>${CHARTS.length}</b>charts</div><div><b>${nStd}</b>provided</div><div><b>${CHARTS.length - nStd}</b>made by the firm</div><div><b>${nF}</b>folders</div></div></div>
+          <span class="grow"></span>
+          <div class="tools"><label class="lo-search" style="background:var(--surface);border-color:var(--border);border-radius:999px">${icon("search")}<input placeholder="Search charts" aria-label="Search charts" /></label>
+            ${ib("Choose columns", "columns")}${ib("Refresh", "refresh")}${ib("More", "more")}
+            <button class="btn primary lo-pill">${icon("plus")} New chart</button></div>
+        </div>
+        <div class="lo-scroll"><table class="lo-t">
+          <thead><tr><th>Chart</th><th>Name (Arabic)</th><th>Type</th><th>Length</th><th>Version</th><th style="text-align:right">Folders</th></tr></thead>
+          <tbody>${CHARTS.map((c) => `<tr data-key="${c.key}" class="${c.key === sel ? "selected" : ""}">
+            <td><div class="cellrow">${av(c)}<div class="lo-name"><b>${esc(c.fr)}</b><span class="lo-mono" style="color:var(--faint);font-weight:500">${c.key}</span></div></div></td>
+            <td class="lo-ar" lang="ar" style="color:var(--muted)">${c.ar}</td><td>${typeChip(c)}</td>
+            <td>${c.len} digits</td><td>${c.version || '<span class="muted">—</span>'}</td><td>${useCell(c)}</td>
+          </tr>`).join("")}</tbody></table></div>
+      </div>`;
+    }
+
+    function moveIndicator(animate) {
+      const ind = $("ind"), on = document.querySelector(".lo-4 .lo-tab.on");
+      if (!ind || !on) return;
+      if (!animate) ind.style.transition = "none";
+      ind.style.left = on.offsetLeft + "px"; ind.style.width = on.offsetWidth + "px";
+      if (!animate) requestAnimationFrame(() => (ind.style.transition = ""));
+    }
+
+    function render() {
+      const s = $("stage"), prev = document.querySelector(".lo-4 .lo-tab.on");
+      const prevBox = prev ? { left: prev.offsetLeft, width: prev.offsetWidth } : null;
+      s.className = `lo-stage lo-${opt}`;
+      s.innerHTML = { 1: opt1, 2: opt2, 3: opt3, 4: opt4 }[opt]();
+      if (opt === "4") {
+        const ind = $("ind");
+        if (prevBox && ind) { ind.style.transition = "none"; ind.style.left = prevBox.left + "px"; ind.style.width = prevBox.width + "px"; ind.offsetWidth; ind.style.transition = ""; moveIndicator(true); }
+        else moveIndicator(false);
+      }
+      $("note").innerHTML = OPTIONS[opt].note;
+      $("pick").innerHTML = Object.keys(OPTIONS).map((k) => `<button class="btn ${k === opt ? "on" : ""}" data-opt="${k}">${OPTIONS[k].name}</button>`).join("");
+      history.replaceState(null, "", `?opt=${opt}`);
+    }
+
+    document.addEventListener("click", (e) => {
+      const t = e.target;
+      const o = t.closest("[data-opt]");
+      if (o) { opt = o.dataset.opt; view = "all"; checked.clear(); return render(); }
+      const x = t.closest("[data-close]");
+      if (x) {
+        const name = x.dataset.close, i = tabs.findIndex((tb) => tb.t === name);
+        SPARE.push(tabs[i]); tabs.splice(i, 1);
+        if (activeTab === name) activeTab = tabs[Math.max(0, i - 1)]?.t;
+        if (!tabs.length) { tabs = [{ ico: "layers", t: TITLE }]; activeTab = TITLE; toast("Last tab closed: the demo opens it again"); }
+        return render();
+      }
+      if (t.closest("[data-addtab]")) {
+        const n = SPARE.shift();
+        if (!n) return toast("Open pages from the sidebar menus");
+        tabs.push(n); activeTab = n.t; return render();
+      }
+      const tb = t.closest("[data-tab]");
+      if (tb) { activeTab = tb.dataset.tab; return render(); }
+      const v = t.closest("[data-view]");
+      if (v) { view = v.dataset.view; if (!visible().some((c) => c.key === sel)) sel = visible()[0]?.key || sel; return render(); }
+      if (t.closest("[data-clearsel]")) { checked.clear(); return render(); }
+      if (t.matches("[data-checkall]")) { const l = visible(); if (t.checked) l.forEach((c) => checked.add(c.key)); else l.forEach((c) => checked.delete(c.key)); return render(); }
+      if (t.matches("[data-check]")) { const k = t.dataset.check; t.checked ? checked.add(k) : checked.delete(k); return render(); }
+      if (t.closest(".lo-iconbtn, .btn, input, label")) return;
+      const r = t.closest("#stage [data-key]");
+      if (r) { sel = r.dataset.key; render(); }
+    });
+    addEventListener("resize", () => moveIndicator(false));
+    document.fonts?.ready.then(() => moveIndicator(false));
+    render();
+  </script>
+</body>
+</html>

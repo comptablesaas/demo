@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Monthly profit and loss · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- ACT-01 · spec: product/docs/II. Gestion/3. Gestion des activites/1. Analyse des pertes et profits.md -->
+<body data-page="pnl">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="toolbar">
+        <div class="btn-group" id="months" role="group" aria-label="Month"></div>
+        <span class="grow"></span>
+        <span class="muted" id="note"></span>
+      </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 380px)"><table class="data stmt pnl" id="grid"></table></div>
+      <div class="grid-foot pnl-calc" id="calc"></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Profit and loss settings">
+    <section class="fp-sec">
+      <h3>Columns</h3>
+      <label class="fp-switch"><span>Year to date (cumulative)</span><input type="checkbox" role="switch" id="f-cum" checked /></label>
+      <label class="fp-switch"><span>Same period of 2025</span><input type="checkbox" role="switch" id="f-n1" checked /></label>
+      <label class="fp-switch"><span>Variation and %</span><input type="checkbox" role="switch" id="f-var" checked /></label>
+    </section>
+    <section class="fp-sec">
+      <h3>Amounts</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-unit" value="1" checked /><span>MAD</span></label>
+        <label class="opt"><input type="radio" name="f-unit" value="0" /><span>MAD, no decimals</span></label>
+        <label class="opt"><input type="radio" name="f-unit" value="1000" /><span>Thousands of MAD</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Include</h3>
+      <label class="fp-switch"><span>Entries not validated yet (drafts)</span><input type="checkbox" role="switch" id="f-drafts" /></label>
+      <label class="fp-switch"><span>Account detail</span><input type="checkbox" role="switch" id="f-detail" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const LINES = STATEMENTS.esg;
+    // 2025 by month: the made-up 2025 year spread with a seasonal weight. Depreciation and income tax are posted at the closing, so they fall in December.
+    const W = [0.07, 0.07, 0.085, 0.085, 0.09, 0.08, 0.075, 0.06, 0.09, 0.09, 0.09, 0.115];
+    const ESG_2025 = { E3: CPC_2025.C12, E6: CPC_2025.C22, E7: CPC_2025.C23, E9: CPC_2025.C24, E10: CPC_2025.C25, E14: CPC_2025.C27, E15: (CPC_2025.C4 || 0) - CPC_2025.C5, E16: -CPC_2025.C9, E17: CPC_2025.C12b };
+    const AT_CLOSING = ["E14", "E17"];
+    const n1For = (from, to) => Object.fromEntries(Object.entries(ESG_2025).map(([k, v]) => [k, AT_CLOSING.includes(k) ? (to === 12 ? v : 0) : v * W.slice(from - 1, to).reduce((a, b) => a + b, 0)]));
+    const pl = (b) => Object.fromEntries(Object.entries(b).filter(([a]) => /^[67]/.test(a)));
+    const diff = (a, b) => { const o = { ...a }; Object.entries(b).forEach(([k, v]) => (o[k] = (o[k] || 0) - v)); return o; };
+    let month = 11;
+    const picked = new Set();
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Activity", title: `Monthly profit and loss <span class="later-tag">After V1</span>`, sub: "the client's management balances, month by month, against last year",
+      actions: `<a class="btn" href="analysis.html">${icon("chart")} Full-year analysis</a><button class="btn" data-demo="Shared with the client in the app (demo).">${icon("mobile")} Show to the client</button><button class="btn" data-demo="Exported to Excel (demo: no file).">${icon("export")} Excel</button>` });
+    $("months").innerHTML = MONTHS.map((m, i) => `<button class="btn sm" data-m="${i + 1}">${m}</button>`).join("");
+    $("months").querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => { month = +b.dataset.m; picked.clear(); draw(); }));
+
+    function draw() {
+      const cum = $("f-cum").checked, n1 = $("f-n1").checked, vr = $("f-var").checked, unit = +chipValue("f-unit"), drafts = $("f-drafts").checked, detail = $("f-detail").checked;
+      $("months").querySelectorAll("[data-m]").forEach((b) => b.classList.toggle("on", +b.dataset.m === month));
+      const bTo = pl(balancesTo(month, { drafts })), bPrev = pl(balancesTo(month - 1, { drafts })), bM = diff(bTo, bPrev);
+      const cur = computeStatement(LINES, bM), curC = computeStatement(LINES, bTo);
+      const prev = computeStatement(LINES, {}, { n1: n1For(month, month) }), prevC = computeStatement(LINES, {}, { n1: n1For(1, month) });
+      const div = unit === 1000 ? 1000 : 1, dec = unit === 1 ? 2 : 0;
+      const f = (v) => (Math.abs(v) < 0.005 ? `<span class="faint">—</span>` : `<span class="${v < 0 ? "neg" : ""}">${mad(v / div, { dec })}</span>`);
+      const pct = (v, p) => (Math.abs(p) > 0.005 ? `${((v - p) / Math.abs(p) * 100).toFixed(1).replace(".", ",")} %` : "");
+      const cell = (v, id) => `<td class="num mono pc" data-c="${id}" data-v="${v}">${f(v)}</td>`;
+      const group = (v, p, id) => cell(v, id + "a") + (n1 ? cell(p, id + "b") : "") + (n1 && vr ? cell(v - p, id + "c") + `<td class="num mono">${pct(v, p)}</td>` : "");
+      const span = 1 + (n1 ? 1 : 0) + (n1 && vr ? 2 : 0);
+      let body = "";
+      LINES.forEach(([code, label, refs, kind]) => {
+        const v = cur.get(code).net, p = prev.get(code).net, vc = curC.get(code).net, pc = prevC.get(code).net;
+        if (kind !== "T" && [v, p, vc, pc].every((x) => Math.abs(x) < 0.005)) return;
+        body += `<tr class="${kind === "T" ? "st-T" : kind === "t" ? "st-t" : ""}"><td>${label}</td>${group(v, p, code + "m")}${cum ? `<td class="edge"></td>${group(vc, pc, code + "y")}` : ""}</tr>`;
+        if (detail && !kind && refs) Object.keys(bTo).filter((a) => refs.some((r) => a.startsWith(r.replace("-", "")))).forEach((a) => {
+          const s = /^7/.test(a) ? -1 : 1;
+          body += `<tr class="acc-row"><td><span class="mono">${a}</span> ${ACC.accountLabel(a)}</td>${cell(s * (bM[a] || 0), a + "m")}${"<td></td>".repeat(span - 1)}${cum ? `<td class="edge"></td>${cell(s * bTo[a], a + "y")}${"<td></td>".repeat(span - 1)}` : ""}</tr>`;
+        });
+      });
+      const M = MONTHS[month - 1], heads = (a, b) => `<th class="num">${a}</th>${n1 ? `<th class="num">${b}</th>` : ""}${n1 && vr ? `<th class="num">Variation</th><th class="num">%</th>` : ""}`;
+      $("grid").innerHTML = `<thead><tr><th rowspan="2" style="vertical-align:bottom">État des soldes de gestion</th><th class="group" colspan="${span}">${M} 2026</th>${cum ? `<th class="group edge" rowspan="2"></th><th class="group" colspan="${span}">Jan–${M} 2026</th>` : ""}</tr>
+        <tr>${heads(`${M} 2026`, `${M} 2025`)}${cum ? heads(`Jan–${M} 2026`, `Jan–${M} 2025`) : ""}</tr></thead><tbody>${body}</tbody>`;
+      $("grid").querySelectorAll("td.pc").forEach((td) => {
+        td.classList.toggle("picked", picked.has(td.dataset.c));
+        td.onclick = () => { picked.has(td.dataset.c) ? picked.delete(td.dataset.c) : picked.add(td.dataset.c); td.classList.toggle("picked"); calc(); };
+      });
+      calc();
+
+      const ca = -((bM["71210000"] || 0) + (bM["71240000"] || 0)), caC = -((bTo["71210000"] || 0) + (bTo["71240000"] || 0));
+      const ebe = cur.get("ER5").net, net = curC.get("ER8").net, caP = prev.get("E3").net;
+      $("kpis").innerHTML = [[icon("chart"), mad(ca / div, { dec: 0 }), `turnover in ${M}${n1 ? ` · ${ca >= caP ? "+" : ""}${pct(ca, caP)} on ${M} 2025` : ""}`], [icon("calc"), mad(ebe / div, { dec: 0 }), `gross operating surplus (EBE) in ${M}`],
+        [icon("layers"), mad(caC / div, { dec: 0 }), `turnover Jan–${M}`], [icon("check"), mad(net / div, { dec: 0 }), `net result Jan–${M}, before closing entries`]]
+        .map(([i, v, l]) => `<div class="kpi" style="cursor:default"><span class="ico">${i}</span><span><span class="v mono">${v}</span><span class="l" style="display:block">${l}</span></span></div>`).join("");
+      $("note").textContent = month === 12 ? "December is still being posted: payroll and the bank statement after the 15th are missing." : `${unit === 1000 ? "Thousands of MAD · " : ""}2025 by month is spread from the year; depreciation and tax fall in December`;
+      const used = !cum + !n1 + !vr + (unit !== 1) + drafts + detail;
+      setFilterState({ count: used, shown: `${M} 2026`, onClear: () => { $("f-cum").checked = $("f-n1").checked = $("f-var").checked = true; $("f-drafts").checked = $("f-detail").checked = false; chipReset("f-unit"); draw(); } });
+    }
+
+    // the selected-cells calculator: click amounts to add them up
+    function calc() {
+      const vs = [...document.querySelectorAll("td.pc.picked")].map((td) => +td.dataset.v);
+      const s = vs.reduce((a, b) => a + b, 0);
+      $("calc").innerHTML = vs.length
+        ? `<span>${icon("calc", "sm-ico")} <b>${vs.length}</b> cells</span><span>Sum <b class="mono">${mad(s)}</b></span><span>Average <b class="mono">${mad(s / vs.length)}</b></span><span>Min <b class="mono">${mad(Math.min(...vs))}</b></span><span>Max <b class="mono">${mad(Math.max(...vs))}</b></span><span class="grow"></span><button class="btn sm" id="calc-clear">Clear</button>`
+        : `<span>${icon("calc", "sm-ico")} Click amounts to add them up</span><span class="grow"></span><span>Same template as the analysis tables, opened by month</span>`;
+      const c = $("calc-clear"); if (c) c.onclick = () => { picked.clear(); draw(); };
+    }
+
+    document.querySelectorAll('#f-cum, #f-n1, #f-var, [name="f-unit"], #f-drafts, #f-detail').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

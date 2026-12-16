@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Interest on accounts · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/closing-op.js"></script>
+</head>
+<!-- ENT-05 · spec: product/docs/I. Comptabilite/2. Saisies comptables/5. Calcul des interets sur comptes.md -->
+<body data-page="cl-interest">
+  <main id="page" class="page"></main>
+  <script>
+    mountShell();
+    const num = (v) => +String(v).replace(",", ".") || 0;
+    /** Balance segments of the partners' current account in a year: [{ from, to, days, balance }]. */
+    function segments(year) {
+      const start = new Date(year, 0, 1), end = new Date(year, 11, 31);
+      const moves = year === 2026
+        ? LEDGER.lines().filter((l) => l.account === "44630000" && l.entry.journal !== "ANV").map((l) => ({ on: l.on || l.entry.date, amt: l.credit - l.debit }))
+        : [];
+      let bal = 250000, from = start;
+      const out = [];
+      moves.sort((a, b) => a.on - b.on).forEach((m) => {
+        out.push({ from, to: new Date(m.on.getTime() - 864e5), bal });
+        bal += m.amt; from = m.on;
+      });
+      out.push({ from, to: end, bal });
+      return out.map((s) => ({ ...s, days: Math.round((s.to - s.from) / 864e5) + 1 }));
+    }
+    mountClosingOp({
+      title: "Interest on accounts",
+      sub: "interest on the partners' current account (4463), with the withholding tax and the share that isn't deductible",
+      notice: "Interest on a partner's current account is deductible only if the capital is fully paid up, and only up to the <b>maximum rate set each year</b> by the Finance Ministry. Interest above it is added back to the taxable profit. <b>To confirm with an accountant:</b> the rate rules and the withholding tax rate.",
+      settings: (year) => `<div class="grid-3">
+        <div class="field"><label>Account</label><input class="input mono" value="44630000 · Ahmed Tazi" readonly /></div>
+        <div class="field"><label>Rate paid to the partner (%)</label><input class="input mono" data-p="rate" value="4.00" /><div class="hint">From the partners' agreement.</div></div>
+        <div class="field"><label>Maximum deductible rate ${year} (%)</label><input class="input mono" data-p="max" value="2.50" /><div class="hint">Example value: enter the rate published for ${year}.</div></div>
+        <div class="field"><label>Day count</label><select class="input" data-p="basis"><option value="360">Actual / 360</option><option value="365">Actual / 365</option></select></div>
+        <div class="field"><label>Withholding tax (%)</label><input class="input mono" data-p="ras" value="20" /><div class="hint">On fixed-income revenue · to confirm.</div></div>
+        <label class="fp-switch" style="align-self:center"><span>Capital fully paid up</span><input type="checkbox" role="switch" data-p="paid" checked /></label>
+      </div>`,
+      compute: (year, p) => {
+        const rate = num(p.rate) / 100, max = num(p.max) / 100, basis = +p.basis || 360, ras = num(p.ras) / 100;
+        const seg = segments(year).map((s) => ({ ...s, interest: Math.round(s.bal * s.days * rate / basis * 100) / 100, allowed: Math.round(s.bal * s.days * Math.min(rate, max) / basis * 100) / 100 }));
+        const tot = seg.reduce((t, s) => t + s.interest, 0), allowed = p.paid ? seg.reduce((t, s) => t + s.allowed, 0) : 0;
+        const tax = Math.round(tot * ras * 100) / 100;
+        return {
+          columns: [{ label: "From" }, { label: "To" }, { label: "Days", num: true }, { label: "Balance", num: true }, { label: `Interest at ${p.rate} %`, num: true }, { label: "Deductible", num: true }],
+          rows: seg.map((s) => [dmy(s.from), dmy(s.to), s.days, mad(s.bal), mad(s.interest), mad(p.paid ? s.allowed : 0)]),
+          total: ["Total", "", seg.reduce((t, s) => t + s.days, 0), "", mad(tot), mad(allowed)],
+          note: `Not deductible: <b>${mad(tot - allowed)} MAD</b>, to add back on the corporate tax return${p.paid ? "" : " (the capital isn't fully paid up, so none of the interest is deductible)"}. The withholding tax of ${mad(tax)} MAD is declared and paid by the company.`,
+          noteKind: tot - allowed > 0.005 ? "warn" : "",
+          entries: tot ? [["63110000", `Interest on current account ${year}`, tot, 0], ["44580000", "Withholding tax on interest", 0, tax, "", true], ["44630000", "Net interest credited · Ahmed Tazi", 0, Math.round((tot - tax) * 100) / 100]] : [],
+        };
+      },
+      history: [{ year: 2025, on: "12/02/2026", by: "Karim Tazi", status: "Posted", amount: 10138.89 }, { year: 2024, on: "20/03/2025", by: "Nadia Benali", status: "Posted", amount: 8750 }],
+    });
+  </script>
+</body>
+</html>

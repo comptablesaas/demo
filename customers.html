@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Customer accounts · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+  <script src="assets/js/tp-balance.js"></script>
+</head>
+<!-- CON-02 · spec: product/docs/I. Comptabilite/3. Consultations comptables/2. Comptes clients.md -->
+<body data-page="customers">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="grid-card">
+      <div class="toolbar"><div class="az" id="az" aria-label="First letter"></div><span class="grow"></span><span id="check"></span></div>
+      <div class="table-wrap" style="max-height:calc(100vh - 250px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a line to see the account</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter customers">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Name, key or ICE" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Balance up to</h3>
+      <div id="per-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Hide settled accounts</span><input type="checkbox" role="switch" id="f-settled" /></label>
+      <label class="fp-switch"><span>Only with overdue invoices</span><input type="checkbox" role="switch" id="f-overdue" /></label>
+      <label class="fp-switch"><span>Inactive third parties</span><input type="checkbox" role="switch" id="f-inactive" /></label>
+    </section>
+    <section class="fp-sec">
+      <h3>Sort by</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-sort" value="" checked /><span>Name</span></label>
+        <label class="opt"><input type="radio" name="f-sort" value="bal" /><span>Balance</span></label>
+        <label class="opt"><input type="radio" name="f-sort" value="turnover" /><span>Turnover</span></label>
+        <label class="opt"><input type="radio" name="f-sort" value="lastInv" /><span>Last invoice</span></label>
+        <label class="opt"><input type="radio" name="f-sort" value="lastPay" /><span>Last payment</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    mountTpBalance("C");
+  </script>
+</body>
+</html>

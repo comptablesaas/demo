@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Standard charts of accounts · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<!-- FOL-08 · spec: product/docs/III. Parametres/9. Liste des plans comptables standards.md -->
+<!-- The chosen list design: document tabs and split view, as option 3 of options-list.html. -->
+<body data-page="chartsstd" data-tabs="users,journals" data-doctabs>
+  <main id="page" class="page">
+    <div class="split">
+      <section class="split-list" aria-label="Charts">
+        <div class="split-list-head">
+          <div class="row">
+            <h2>Charts of accounts</h2>
+            <button class="icon-btn" id="refresh" title="Refresh" aria-label="Refresh"></button>
+            <button class="btn primary" id="new-btn"></button>
+          </div>
+          <label class="split-search"><span id="s-ico"></span><input id="q" placeholder="Search" aria-label="Search charts" /><kbd>/</kbd></label>
+          <div class="seg" id="seg" role="group" aria-label="Type"></div>
+        </div>
+        <div class="split-items" id="items"></div>
+      </section>
+      <section class="split-detail" id="detail" aria-live="polite"></section>
+    </div>
+  </main>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const ME = `${DEMO.me.first} ${DEMO.me.last}`;
+
+    // ------------------------------------------------------------ data (made up)
+    // Standard = provided and kept up to date with the software, read-only. Firm = a variant the firm made from a standard.
+    const CHARTS = [
+      { key: "CGNC", abbr: "CG", std: true, fr: "Code général de normalisation comptable", ar: "المدونة العامة للتطبيع المحاسبي", version: "1992 · v3", accounts: 1412, changed: "02/12/2026",
+        history: [["Updated with the software", "02/12/2026"], ["New sub-accounts for VAT on services", "15/01/2026"], ["Created", "01/09/2024 · with the software"]] },
+      { key: "CGNC-SERV", abbr: "SRV", std: false, fr: "CGNC · sociétés de services", ar: "المدونة العامة · شركات الخدمات", version: "v4 · 01/2026", accounts: 1188, changed: "12/12/2026", by: "Karim Tazi",
+        history: [["12 accounts added (class 6)", "12/12/2026 · Karim Tazi"], ["Labels in English completed", "04/06/2025 · Hind Amrani"], ["Duplicated from CGNC", "10/01/2025 · Nadia Benali"]] },
+      { key: "CGNC-BTP", abbr: "BTP", std: false, fr: "CGNC · bâtiment et travaux publics", ar: "المدونة العامة · البناء والأشغال العمومية", version: "v2 · 03/2025", accounts: 1260, changed: "18/03/2025", by: "Karim Tazi",
+        history: [["Retention money accounts added", "18/03/2025 · Karim Tazi"], ["Duplicated from CGNC", "20/02/2025 · Karim Tazi"]] },
+      { key: "PC-ASSO", abbr: "AS", std: true, fr: "Plan comptable des associations", ar: "المخطط المحاسبي للجمعيات", version: "", accounts: 734, changed: "02/12/2026",
+        history: [["Updated with the software", "02/12/2026"], ["Created", "01/09/2024 · with the software"]] },
+      { key: "PC-COOP", abbr: "CO", std: true, fr: "Plan comptable des coopératives", ar: "المخطط المحاسبي للتعاونيات", version: "", accounts: 802, changed: "02/12/2026",
+        history: [["Updated with the software", "02/12/2026"], ["Created", "01/09/2024 · with the software"]] },
+      { key: "PCI", abbr: "PCI", std: true, fr: "Plan comptable immobilier", ar: "المخطط المحاسبي العقاري", version: "", accounts: 968, changed: "02/12/2026",
+        history: [["Updated with the software", "02/12/2026"], ["Created", "01/09/2024 · with the software"]] },
+      { key: "PCEC", abbr: "EC", std: true, fr: "Plan comptable des établissements de crédit", ar: "المخطط المحاسبي لمؤسسات الائتمان", version: "", accounts: 1540, changed: "02/12/2026",
+        history: [["Created", "01/09/2024 · with the software"]] },
+      { key: "PCA", abbr: "PCA", std: true, fr: "Plan comptable des assurances", ar: "المخطط المحاسبي لشركات التأمين", version: "", accounts: 1105, changed: "02/12/2026",
+        history: [["Created", "01/09/2024 · with the software"]] },
+    ];
+    // Which chart each demo folder uses (the others use CGNC), so the counts match the 24 folders of the demo.
+    const USE = { "CGNC-SERV": ["ZERKTOUNI", "DRALAMI", "RIADZITOUN", "SOUKDIGITAL", "GLOBALCONS", "BRANCH-FR"], "CGNC-BTP": ["TAZIBAT"], PCI: ["IDRISSI-IMMO"], "PC-COOP": ["ARGANE"], "PC-ASSO": ["ASSO-AMAL"] };
+    const chartOf = (code) => Object.keys(USE).find((k) => USE[k].includes(code)) || "CGNC";
+    const FOLDERS = DEMO.folders.map((f) => ({ ...f, chart: chartOf(f.code) }));
+    const usedBy = (c) => FOLDERS.filter((f) => f.chart === c.key);
+
+    let view = "all", query = "", sel = new URLSearchParams(location.search).get("key") || "CGNC";
+
+    // ------------------------------------------------------------ list
+    $("refresh").innerHTML = icon("refresh");
+    $("new-btn").innerHTML = `${icon("plus")} New`;
+    $("s-ico").outerHTML = icon("search");
+    const av = (c, lg = "") => `<span class="sq-av ${c.std ? "" : "alt"} ${lg}">${esc(c.abbr)}</span>`;
+    const kind = (c) => c.std ? `<span class="kind std">${icon("shield")} Standard</span>` : `<span class="kind firm">${icon("building")} Firm</span>`;
+    const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+    function visible() {
+      const q = query.trim().toLowerCase();
+      return CHARTS.filter((c) => (view === "all" || (view === "std") === c.std) && (!q || [c.key, c.fr, c.ar].some((t) => t.toLowerCase().includes(q))));
+    }
+
+    function drawList() {
+      $("seg").innerHTML = [["all", "All"], ["std", "Standard"], ["firm", "Firm"]]
+        .map(([k, l]) => `<button class="${view === k ? "on" : ""}" data-view="${k}" aria-pressed="${view === k}">${l}</button>`).join("");
+      const list = visible();
+      $("items").innerHTML = list.length ? list.map((c) => {
+        const n = usedBy(c).length;
+        return `<div class="split-item ${c.key === sel ? "on" : ""}" data-key="${c.key}" tabindex="0" role="button" aria-pressed="${c.key === sel}">
+          ${av(c)}<div class="nm"><b>${esc(c.fr)}</b><span class="mono">${esc(c.key)}</span></div>
+          <div class="meta"><b>${n}</b>folder${n === 1 ? "" : "s"}</div></div>`;
+      }).join("") : `<div class="split-empty">No chart matches “${esc(query)}”.</div>`;
+    }
+
+    // ------------------------------------------------------------ detail
+    function drawDetail() {
+      const c = CHARTS.find((x) => x.key === sel);
+      if (!c) { $("detail").innerHTML = `<div class="split-empty">Choose a chart on the left.</div>`; return; }
+      const users = usedBy(c), shown = users.slice(0, 10);
+      $("detail").innerHTML = `
+        <div class="sd-top">${av(c, "lg")}
+          <div style="min-width:0">
+            <h3>${esc(c.fr)}</h3><div class="ar" lang="ar" dir="rtl" style="text-align:left">${esc(c.ar)}</div>
+            <div class="sd-chips">${kind(c)}<span class="sd-chip mono">${esc(c.key)}</span><span class="sd-chip">8-digit accounts</span><span class="sd-chip">Morocco</span>${c.version ? `<span class="sd-chip">Version ${esc(c.version)}</span>` : ""}</div>
+          </div>
+          <div class="sd-acts">
+            <button class="btn" data-act="dup">${icon("copy")} Duplicate</button>
+            <button class="btn" data-act="edit" ${c.std ? 'disabled title="Standard charts are kept up to date by Fiducompta. Duplicate it to make your own."' : ""}>${icon("edit")} Edit</button>
+            <button class="icon-btn" data-act="more" title="More" aria-label="More actions" aria-haspopup="menu">${icon("more")}</button>
+          </div>
+        </div>
+        <div class="sd-stats" style="margin-top:22px">
+          <div class="sd-stat"><span>Folders using it</span><b>${users.length}</b><small>${Math.round((users.length / FOLDERS.length) * 100)}% of the firm's folders</small></div>
+          <div class="sd-stat"><span>Accounts</span><b>${c.accounts.toLocaleString("en-US")}</b><small>classes 1 to 8</small></div>
+          <div class="sd-stat"><span>Last change</span><b>${c.changed}</b><small>${c.std ? "update of the software" : `by ${esc(c.by)}`}</small></div>
+        </div>
+        <div class="sd-two">
+          <div><h4>Folders using this chart</h4>
+            ${users.length ? `<div class="sd-flist">${shown.map((f) => `<a href="folder.html?code=${f.code}" title="${esc(f.name)}">${f.code}</a>`).join("")}${users.length > shown.length ? `<span>+ ${users.length - shown.length} more</span>` : ""}</div>`
+              : `<div class="muted" style="font-size:12.5px">No folder uses it yet.</div>`}</div>
+          <div><h4>History</h4><ul class="sd-tl">${c.history.map(([t, w]) => `<li>${esc(t)}<small>${esc(w)}</small></li>`).join("")}</ul></div>
+        </div>`;
+    }
+
+    function draw() { drawList(); drawDetail(); history.replaceState(null, "", `?key=${encodeURIComponent(sel)}`); }
+
+    // ------------------------------------------------------------ actions
+    function moreMenu(anchor, c) {
+      const inUse = usedBy(c).length;
+      const delWhy = c.std ? "Standard charts can't be deleted" : inUse ? `Used by ${plural(inUse, "folder")}` : "";
+      const m = showMenu(anchor, `
+        <button class="item" data-m="export">${icon("export")} Export to Excel</button>
+        <button class="item" data-m="print">${icon("doc")} Print the chart</button>
+        <div class="sep"></div>
+        <button class="item" data-m="del" ${delWhy ? `disabled title="${delWhy}" style="opacity:.45;cursor:not-allowed"` : 'style="color:var(--danger)"'}>${icon("trash")} Delete${delWhy ? `<span class="right">${delWhy}</span>` : ""}</button>`, { align: "right", width: 300 });
+      m.querySelector('[data-m="export"]').onclick = () => { closeMenu(); toast(`${c.key}.xlsx: ${c.accounts.toLocaleString("en-US")} accounts exported`); };
+      m.querySelector('[data-m="print"]').onclick = () => { closeMenu(); toast(`${c.key} sent to the printer`); };
+      if (!delWhy) m.querySelector('[data-m="del"]').onclick = () => { closeMenu(); deleteDialog(c); };
+    }
+
+    function chartDialog(mode, c) {
+      const editing = mode === "edit";
+      const inUse = editing && usedBy(c).length;
+      const o = showDialog(`
+        <div class="dialog-head"><h2>${editing ? `Edit ${esc(c.key)}` : `Duplicate ${esc(c.key)}`}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          ${editing ? "" : `<p class="muted" style="margin:0 0 12px;font-size:13px">The new chart starts with the ${c.accounts.toLocaleString("en-US")} accounts of ${esc(c.key)}. The firm can then add its own.</p>`}
+          <div class="grid-2">
+            <div class="field"><label for="d-key">Key <span class="req">*</span></label><input class="input mono" id="d-key" value="${editing ? esc(c.key) : ""}" placeholder="e.g. CGNC-HOTEL" ${inUse ? 'disabled title="Used by folders: the key can\'t change"' : ""} /></div>
+            <div class="field"><label for="d-ver">Version</label><input class="input" id="d-ver" value="${editing ? esc(c.version) : "v1 · 12/2026"}" /></div>
+            <div class="field span-2"><label for="d-fr">Name in French <span class="req">*</span></label><input class="input" id="d-fr" value="${editing ? esc(c.fr) : ""}" placeholder="e.g. CGNC · hôtellerie et restauration" /></div>
+            <div class="field span-2"><label for="d-ar">Name in Arabic</label><input class="input" id="d-ar" dir="rtl" lang="ar" value="${editing ? esc(c.ar) : ""}" /></div>
+          </div>
+          <p id="d-err" style="font-size:12.5px;margin:4px 0 0;color:var(--danger)"></p>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="d-ok">${editing ? `${icon("check")} Save` : `${icon("copy")} Duplicate`}</button></div>`);
+      o.querySelector("#d-ok").onclick = () => {
+        const key = o.querySelector("#d-key").value.trim().toUpperCase(), fr = o.querySelector("#d-fr").value.trim();
+        const err = (t) => (o.querySelector("#d-err").textContent = t);
+        if (!key || !fr) return err("The key and the French name are required.");
+        if (!/^[A-Z0-9-]{2,16}$/.test(key)) return err("The key uses capital letters, digits and dashes (2 to 16).");
+        if (CHARTS.some((x) => x.key === key && (!editing || x !== c))) return err(`${key} already exists.`);
+        const ar = o.querySelector("#d-ar").value.trim(), version = o.querySelector("#d-ver").value.trim();
+        if (editing) {
+          if (!inUse) c.key = key;
+          Object.assign(c, { fr, ar, version, changed: "16/12/2026", by: ME });
+          c.history.unshift(["Names changed", `16/12/2026 · ${ME}`]);
+          sel = c.key; toast(`${c.key} saved`);
+        } else {
+          CHARTS.push({ key, abbr: key.replace(/^(CGNC|PC)-/, "").slice(0, 3), std: false, fr, ar: ar || fr, version, accounts: c.accounts, changed: "16/12/2026", by: ME,
+            history: [[`Duplicated from ${c.key}`, `16/12/2026 · ${ME}`]] });
+          sel = key; view = "all"; toast(`${key} made from ${c.key}`);
+        }
+        closeDialog(); draw();
+      };
+    }
+
+    function deleteDialog(c) {
+      const o = showDialog(`
+        <div class="dialog-head"><h2>Delete ${esc(c.key)}?</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body"><p style="margin:0;font-size:13px">No folder uses this chart. Once deleted it can't be brought back.</p></div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn danger" id="x-ok">${icon("trash")} Delete</button></div>`);
+      o.querySelector("#x-ok").onclick = () => {
+        CHARTS.splice(CHARTS.indexOf(c), 1); sel = visible()[0]?.key || CHARTS[0].key;
+        closeDialog(); toast(`${c.key} deleted`); draw();
+      };
+    }
+
+    // ------------------------------------------------------------ events
+    document.addEventListener("click", (e) => {
+      const t = e.target;
+      const v = t.closest("#seg [data-view]");
+      if (v) { view = v.dataset.view; if (!visible().some((c) => c.key === sel)) sel = visible()[0]?.key || sel; return draw(); }
+      const it = t.closest(".split-item");
+      if (it) { sel = it.dataset.key; return draw(); }
+      const a = t.closest("#detail [data-act]");
+      if (a && !a.disabled) {
+        const c = CHARTS.find((x) => x.key === sel);
+        if (a.dataset.act === "dup") return chartDialog("new", c);
+        if (a.dataset.act === "edit") return chartDialog("edit", c);
+        if (a.dataset.act === "more") { e.stopPropagation(); return moreMenu(a, c); }
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "/" && !e.target.closest("input, textarea, select")) { e.preventDefault(); $("q").focus(); }
+      if ((e.key === "Enter" || e.key === " ") && e.target.classList?.contains("split-item")) { e.preventDefault(); e.target.click(); }
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && e.target.closest?.(".split-items")) {
+        e.preventDefault();
+        const list = visible(), i = list.findIndex((c) => c.key === sel), n = list[i + (e.key === "ArrowDown" ? 1 : -1)];
+        if (n) { sel = n.key; draw(); document.querySelector(`.split-item[data-key="${n.key}"]`)?.focus(); }
+      }
+    });
+    $("q").oninput = (e) => { query = e.target.value; drawList(); };
+    $("new-btn").onclick = () => chartDialog("new", CHARTS[0]);
+    $("refresh").onclick = () => toast("Charts refreshed");
+    if (!CHARTS.some((c) => c.key === sel)) sel = "CGNC";
+    draw();
+  </script>
+</body>
+</html>

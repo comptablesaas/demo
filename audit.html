@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Audit log · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<body data-page="audit" data-tabs="users,audit">
+  <main id="page" class="page">
+    <div class="page-head">
+      <div>
+        <div class="breadcrumb">Settings › Firm</div>
+        <h1>Audit log</h1>
+        <div class="sub">Who did what, and when. Entries can't be changed or deleted (CNC opinion no. 24, point 2.8).</div>
+      </div>
+      <div class="actions"><button class="btn" id="export-btn"></button></div>
+    </div>
+
+    <div class="grid-card">
+      <div class="table-wrap">
+        <table class="data" id="grid"></table>
+      </div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><button class="btn sm" data-demo="Would load the 100 entries before these.">Load older entries</button></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter the audit log">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm" id="search-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Period</h3>
+      <div class="row2">
+        <div class="field"><label for="f-from">From</label><input class="input" type="date" id="f-from" value="2026-12-13" /></div>
+        <div class="field"><label for="f-to">To</label><input class="input" type="date" id="f-to" value="2026-12-15" /></div>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Who and where</h3>
+      <div class="field"><label for="f-user">User</label><select class="input" id="f-user"><option value="">All users</option></select></div>
+      <div class="field"><label for="f-folder">Folder</label><select class="input" id="f-folder"><option value="">All folders</option><option value="-">No folder (firm)</option></select></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Action</h3>
+      <div class="fp-chips" role="radiogroup" aria-label="Action">
+        <label class="opt"><input type="radio" name="f-action" value="" checked /><span>All actions</span></label>
+        <label class="opt"><input type="radio" name="f-action" value="created" /><span>Created</span></label>
+        <label class="opt"><input type="radio" name="f-action" value="updated" /><span>Updated</span></label>
+        <label class="opt"><input type="radio" name="f-action" value="login" /><span>Sign-ins</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    $("export-btn").innerHTML = `${icon("export")} Export`;
+    $("search-box").innerHTML = `${icon("search")}<input id="q" placeholder="Search what changed…" />`;
+    [...new Set(DEMO.audit.map((a) => a.user))].forEach((u) => $("f-user").insertAdjacentHTML("beforeend", `<option>${u}</option>`));
+    [...new Set(DEMO.audit.map((a) => a.folder).filter(Boolean))].forEach((f) => $("f-folder").insertAdjacentHTML("beforeend", `<option>${f}</option>`));
+
+    const ACTION = {
+      created: ["ok", "Created"], updated: ["info", "Updated"], deleted: ["bad", "Deleted"],
+      "login.succeeded": ["", "Signed in"], "login.failed": ["warn", "Wrong password"], "login.locked": ["bad", "Account locked"],
+    };
+    const open = new Set([0]);
+
+    function draw() {
+      const q = ($("q").value || "").toLowerCase(), u = $("f-user").value, f = $("f-folder").value,
+        a = document.querySelector('[name="f-action"]:checked').value;
+      const list = DEMO.audit.map((x, i) => ({ ...x, i })).filter((x) =>
+        (!u || x.user === u) && (!f || (f === "-" ? !x.folder : x.folder === f)) &&
+        (!a || x.action.startsWith(a)) && (!q || JSON.stringify(x).toLowerCase().includes(q)));
+      $("grid").innerHTML = `
+        <thead><tr><th style="width:28px"></th><th>Date and time</th><th>User</th><th>Action</th><th>What</th><th>Folder</th><th>Changes</th></tr></thead>
+        <tbody>${list.map((x) => {
+          const [cls, label] = ACTION[x.action] || ["", x.action];
+          const row = `<tr data-i="${x.i}" style="cursor:${x.changes.length ? "pointer" : "default"}">
+            <td>${x.changes.length ? icon(open.has(x.i) ? "down" : "chevron") : ""}</td>
+            <td class="mono">${x.at}</td><td>${x.user}</td><td><span class="badge ${cls}">${label}</span></td>
+            <td>${x.entity} <b>${x.id}</b></td><td>${x.folder || `<span class="faint">—</span>`}</td>
+            <td class="muted">${x.changes.length ? `${x.changes.length} field${x.changes.length > 1 ? "s" : ""}` : ""}</td></tr>`;
+          const detail = open.has(x.i) && x.changes.length ? `<tr><td></td><td colspan="6" style="height:auto;padding:8px 10px 14px;white-space:normal;max-width:none">
+            <div class="diff" style="max-width:760px"><div class="h">Field</div><div class="h">Before</div><div class="h">After</div>
+            ${x.changes.map(([k, o, n]) => `<div>${k}</div><div class="${o ? "old" : "faint"}">${o || "—"}</div><div class="new">${n}</div>`).join("")}</div></td></tr>` : "";
+          return row + detail;
+        }).join("") || `<tr><td colspan="7" class="empty">Nothing matches.</td></tr>`}</tbody>`;
+      $("count").textContent = `${list.length} entries`;
+      setFilterState({ count: !!q + !!u + !!f + !!a, shown: `${list.length} of ${DEMO.audit.length} entries shown`, onClear: () => {
+        $("q").value = ""; $("f-user").value = ""; $("f-folder").value = "";
+        document.querySelector('[name="f-action"][value=""]').checked = true;
+        draw();
+      } });
+      $("grid").querySelectorAll("tr[data-i]").forEach((tr) => tr.onclick = () => {
+        const i = +tr.dataset.i; open.has(i) ? open.delete(i) : open.add(i); draw();
+      });
+    }
+    ["f-user", "f-folder"].forEach((id) => ($(id).onchange = draw));
+    document.querySelectorAll('[name="f-action"]').forEach((r) => (r.onchange = draw));
+    $("q").oninput = draw;
+    $("export-btn").onclick = () => toast("Would export the filtered entries (CSV or PDF, with the standard header).");
+    draw();
+  </script>
+</body>
+</html>

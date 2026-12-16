@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Entry search · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- CON-01 · spec: product/docs/I. Comptabilite/3. Consultations comptables/1. Recherche d'ecriture.md -->
+<body data-page="search">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="grid-card">
+      <div class="toolbar">
+        <span class="muted" style="font-size:12px">Group by</span>
+        <div class="btn-group" role="group" aria-label="Group by">
+          <button class="btn sm on" data-g="">None</button><button class="btn sm" data-g="account">Account</button><button class="btn sm" data-g="journal">Journal</button><button class="btn sm" data-g="period">Period</button>
+        </div>
+        <span class="grow"></span>
+        <button class="btn sm" data-demo="Printed with the CNC header: folder, report name, period, date, software and version, page numbers (demo).">${"print"}Print</button>
+        <button class="btn sm" data-demo="Exported to Excel (demo: no file).">Excel</button>
+      </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 250px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span id="sel"></span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Search entries">
+    <section class="fp-sec">
+      <h3>Amount</h3>
+      <div style="display:flex;gap:8px"><input class="input mono" id="f-amt" placeholder="e.g. 3543.62" inputmode="decimal" aria-label="Amount" /><select class="input" id="f-tol" style="width:110px" aria-label="Tolerance"><option value="0">Exact</option><option value="1">± 1</option><option value="10">± 10</option><option value="100">± 100</option><option value="1000">± 1 000</option></select></div>
+      <div class="fp-chips" style="margin-top:8px">
+        <label class="opt"><input type="radio" name="f-dir" value="" checked /><span>Debit or credit</span></label>
+        <label class="opt"><input type="radio" name="f-dir" value="d" /><span>Debit</span></label>
+        <label class="opt"><input type="radio" name="f-dir" value="c" /><span>Credit</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Text and document</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Description or third party" aria-label="Description contains" /></div>
+      <input class="input mono" id="f-ref" placeholder="Document number" style="margin-top:8px" aria-label="Document number" />
+      <input class="input mono" id="f-date" placeholder="Document date dd/mm/yyyy" style="margin-top:8px" aria-label="Document date" />
+      <div class="fp-hint">CNC opinion no. 24 (2.4 b): any entry can be found from its document's number and date.</div>
+    </section>
+    <section class="fp-sec">
+      <h3>Accounts</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="checkbox" name="f-acc" value="gen" checked /><span>General</span></label>
+        <label class="opt"><input type="checkbox" name="f-acc" value="C" checked /><span>Customers</span></label>
+        <label class="opt"><input type="checkbox" name="f-acc" value="S" checked /><span>Suppliers</span></label>
+      </div>
+      <input class="input mono" id="f-account" placeholder="Account starts with…" style="margin-top:8px" aria-label="Account" />
+    </section>
+    <section class="fp-sec">
+      <h3>Journals</h3>
+      <div class="fp-chips" id="jt-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Periods</h3>
+      <div id="per-box"></div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const JT = Object.fromEntries(ACC.journals.map((j) => [j.code, j.type]));
+    document.querySelector('[data-demo^="Printed"]').innerHTML = `${icon("doc")} Print`;
+    document.querySelector('[data-demo^="Exported"]').innerHTML = `${icon("export")} Excel`;
+
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Consultations", title: "Entry search", sub: "every validated line of the year, with its document" });
+    $("jt-chips").innerHTML = ["Purchases", "Sales", "Bank", "Cash", "Miscellaneous", "Opening"].map((t) => `<label class="opt"><input type="checkbox" name="f-jt" value="${t}" checked /><span>${t}</span></label>`).join("");
+    const per = periodPicker($("per-box"), { from: 8, to: 12, onChange: draw });
+
+    let groupKey = "";
+    const grid = makeGrid($("grid"), {
+      key: (l) => `${l.entry.id}-${l.i}`, sort: "date", dir: -1,
+      groupOrder: [],
+      onOpen: (l) => openEntry(l.entry),
+      onSelect: (l) => ($("sel").textContent = `Selected: ${l.entry.journal} ${l.entry.num} · ${l.debit ? `debit ${mad(l.debit)}` : `credit ${mad(l.credit)}`}`),
+      empty: "No line matches. Widen the periods or the amount tolerance.",
+      totals: true,
+      columns: [
+        { key: "account", label: "Account", cls: "mono", render: (l) => `<span title="${ACC.accountLabel(l.account)}">${l.account}</span>` },
+        { key: "journal", label: "Journal", cls: "mono", sort: (l) => l.entry.journal, render: (l) => l.entry.journal },
+        { key: "period", label: "Period", sort: (l) => l.entry.period, render: (l) => `${String(l.entry.period).padStart(2, "0")}/26` },
+        { key: "num", label: "Number", cls: "mono", sort: (l) => l.entry.num, render: (l) => l.entry.num },
+        { key: "date", label: "Date", sort: (l) => +(l.on || l.entry.date), render: (l) => dmy(l.on || l.entry.date) },
+        { key: "ref", label: "Document", sort: (l) => l.entry.ref, render: (l) => l.entry.ref },
+        { key: "tp", label: "Third party", sort: (l) => TP[l.tp]?.name || "", render: (l) => TP[l.tp]?.name || "" },
+        { key: "label", label: "Description" },
+        { key: "debit", label: "Debit", num: true, render: (l) => (l.debit ? mad(l.debit) : ""), total: (rs) => mad(rs.reduce((t, l) => t + l.debit, 0)) },
+        { key: "credit", label: "Credit", num: true, render: (l) => (l.credit ? mad(l.credit) : ""), total: (rs) => mad(rs.reduce((t, l) => t + l.credit, 0)) },
+        { key: "letter", label: "Match", cls: "mono", title: "Matching code (lettrage)" },
+        { key: "att", label: "", sortable: false, render: (l) => (/^(ACH|VTE|BQ)/.test(l.entry.journal) ? `<button class="icon-btn sm" title="Open the document" data-demo="Opening ${l.entry.ref}.pdf (demo).">${icon("clip")}</button>` : "") },
+      ],
+    });
+
+    function draw() {
+      const amt = +($("f-amt").value || "").replace(/\s/g, "").replace(",", "."), tol = +$("f-tol").value, dir = chipValue("f-dir");
+      const q = ($("fq").value || "").toLowerCase(), ref = ($("f-ref").value || "").toLowerCase(), dt = $("f-date").value.trim(), acc = $("f-account").value.trim();
+      const kinds = [...document.querySelectorAll('[name="f-acc"]:checked')].map((x) => x.value), jts = [...document.querySelectorAll('[name="f-jt"]:checked')].map((x) => x.value);
+      const { from, to } = per.value();
+      const rows = LEDGER.lines().filter((l) => {
+        const e = l.entry, kind = /^3421/.test(l.account) ? "C" : /^4411/.test(l.account) ? "S" : "gen";
+        if (!kinds.includes(kind) || !jts.includes(JT[e.journal] === "Closing" ? "Miscellaneous" : JT[e.journal])) return false;
+        if (e.journal !== "ANV" && (e.period < from || e.period > to)) return false;
+        if (e.journal === "ANV" && from > 1) return false;
+        if (amt) { const v = dir === "d" ? l.debit : dir === "c" ? l.credit : l.debit || l.credit; if (Math.abs(v - amt) > tol + 0.001) return false; }
+        else if (dir && !(dir === "d" ? l.debit : l.credit)) return false;
+        if (acc && !l.account.startsWith(acc)) return false;
+        if (q && !`${l.label} ${TP[l.tp]?.name || ""} ${e.label}`.toLowerCase().includes(q)) return false;
+        if (ref && !e.ref.toLowerCase().includes(ref)) return false;
+        if (dt && dmy(e.docDate) !== dt) return false;
+        return true;
+      });
+      grid.opts.groupBy = groupKey === "account" ? (l) => `${l.account} · ${ACC.accountLabel(l.account)}` : groupKey === "journal" ? (l) => `${l.entry.journal} · ${ACC.journals.find((j) => j.code === l.entry.journal).name}` : groupKey === "period" ? (l) => `Period ${String(l.entry.period).padStart(2, "0")}/2026` : null;
+      const list = grid.render(rows);
+      $("count").textContent = `${list.length.toLocaleString("en")} line${list.length === 1 ? "" : "s"} · periods ${per.label()}`;
+      const used = !!amt + !!dir + !!q + !!ref + !!dt + !!acc + (kinds.length < 3) + (jts.length < 6) + per.changed();
+      setFilterState({ count: used, shown: `${list.length} lines found`, onClear: () => {
+        ["f-amt", "fq", "f-ref", "f-date", "f-account"].forEach((id) => ($(id).value = "")); $("f-tol").value = "0"; chipReset("f-dir");
+        document.querySelectorAll('[name="f-acc"], [name="f-jt"]').forEach((x) => (x.checked = true)); per.reset(); draw();
+      } });
+    }
+
+    document.querySelectorAll("[data-g]").forEach((b) => (b.onclick = () => { groupKey = b.dataset.g; document.querySelectorAll("[data-g]").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+    ["f-amt", "fq", "f-ref", "f-date", "f-account"].forEach((id) => ($(id).oninput = draw));
+    document.querySelectorAll('#f-tol, [name="f-dir"], [name="f-acc"], [name="f-jt"]').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

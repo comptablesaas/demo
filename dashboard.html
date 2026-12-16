@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Dashboard · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<!-- Home page (GEN-04): the first page after sign-in. The figures are placeholders built from the demo folders.
+     Uses the document tabs; the page is one card under them. Chart colours: --c1… in app.css (validated palette). -->
+<body data-page="dashboard" data-tabs="folders,chartsstd" data-doctabs>
+  <main id="page" class="page">
+    <div class="doc-card">
+      <div class="sd-top" id="head"></div>
+      <div class="db-kpis" id="kpis"></div>
+      <div class="db-grid">
+        <section class="db-panel span2" aria-labelledby="h-flow">
+          <header><h4 id="h-flow">Documents received and processed</h4><span class="sub">per week · all folders</span><span class="grow"></span>
+            <div class="db-legend"><span><i class="line" style="background:var(--c1)"></i>Received</span><span><i class="line" style="background:var(--c2)"></i>Processed</span></div>
+            <button class="btn" id="flow-table-btn" aria-pressed="false">Table</button></header>
+          <div class="db-chart" id="flow"></div>
+        </section>
+        <section class="db-panel" aria-labelledby="h-dl">
+          <header><h4 id="h-dl">Upcoming deadlines</h4><span class="grow"></span><a class="btn" href="fiscalyears.html">Calendar</a></header>
+          <ul class="db-dl" id="deadlines"></ul>
+        </section>
+
+        <section class="db-panel" aria-labelledby="h-ret">
+          <header><h4 id="h-ret">Returns this month</h4><span class="sub">December 2026</span></header>
+          <div class="db-ret" id="returns"></div>
+          <div class="db-legend" style="margin-top:14px" id="ret-legend"></div>
+        </section>
+        <section class="db-panel" aria-labelledby="h-team">
+          <header><h4 id="h-team">Team workload</h4><span class="grow"></span><a class="btn" href="users.html">Users</a></header>
+          <table class="db-team" id="team"></table>
+        </section>
+        <section class="db-panel" aria-labelledby="h-close">
+          <header><h4 id="h-close">Closing fiscal year 2026</h4></header>
+          <div id="closing"></div>
+        </section>
+
+        <section class="db-panel span3" aria-labelledby="h-att">
+          <header><h4 id="h-att">Needs attention</h4><span class="sub" id="att-sub"></span></header>
+          <table class="db-att" id="attention"></table>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const fmt = (n) => n.toLocaleString("en-US");
+    const ME = DEMO.me;
+
+    // ------------------------------------------------------------ figures (placeholders, built from the demo folders)
+    const ACTIVE = DEMO.folders.filter((f) => f.active);
+    const docsOf = (f, i = ACTIVE.indexOf(f)) => f.docs || [0, 2, 1, 3, 0, 4, 1, 2][i % 8];
+    const TO_PROCESS = ACTIVE.reduce((s, f) => s + docsOf(f), 0);
+    // the last 12 complete weeks (week 51, in progress, is left out)
+    const WEEKS = ["W39", "W40", "W41", "W42", "W43", "W44", "W45", "W46", "W47", "W48", "W49", "W50"];
+    const RECEIVED = [55, 52, 61, 48, 70, 66, 58, 73, 80, 64, 69, 77];
+    const PROCESSED = [51, 49, 57, 51, 62, 68, 60, 65, 71, 70, 66, 81];
+    const ENTRIES = { months: ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], v: [1012, 640, 1187, 1205, 1102, 684], prev: 590 };
+
+    // ------------------------------------------------------------ header
+    const hour = new Date().getHours();
+    const today = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    $("head").innerHTML = `<span class="sq-av lg">${icon("home")}</span>
+      <div style="min-width:0"><h3>${hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"}, ${esc(ME.first)}</h3>
+        <div class="ar" style="direction:ltr">${today} · ${esc(DEMO.firm.name)}</div>
+        <div class="sd-chips"><span class="kind std">${icon("calendar")} Fiscal year 2026 · December open</span>
+          <button class="sd-chip" data-open="messages" style="background:none;cursor:pointer">${icon("message", "sm-ico")} 6 unread client messages</button>
+          <span class="sd-chip" title="The figures are made up and will come from the folders">Sample figures</span></div></div>
+      <div class="sd-acts">
+        <a class="btn primary" href="inbox.html">${icon("inbox")} Process documents</a>
+        <a class="btn" href="folders.html">${icon("folders")} All folders</a>
+      </div>`;
+
+    // ------------------------------------------------------------ key figures
+    function spark(values, color = "var(--c1)") {
+      const w = 96, h = 32, max = Math.max(...values), min = Math.min(...values);
+      const pts = values.map((v, i) => [(i / (values.length - 1)) * w, h - 3 - ((v - min) / (max - min || 1)) * (h - 6)]);
+      const [lx, ly] = pts[pts.length - 1];
+      return `<svg class="spark" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts.map((p) => p.join(",")).join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${lx}" cy="${ly}" r="3" fill="${color}" stroke="var(--surface)" stroke-width="1.5"/></svg>`;
+    }
+    // documents waiting at the end of each week, counted back from today's total
+    const backlog = RECEIVED.map((_, i) => TO_PROCESS - RECEIVED.slice(i + 1).reduce((s, r, j) => s + r - PROCESSED[i + 1 + j], 0));
+    // ------------------------------------------------------------ returns this month: one stacked bar each, status colours with labels
+    const ST = [["filed", "Filed", "var(--success)"], ["todo", "To file", "var(--border-strong)"], ["late", "Late", "var(--danger)"]];
+    const monthly = ACTIVE.filter((f) => f.vat === "Monthly"), isF = ACTIVE.filter((f) => f.tax === "IS");
+    const RETURNS = [
+      ["VAT · November", { filed: monthly.filter((f) => !f.vatDue).length, todo: monthly.filter((f) => f.vatDue).length, late: 0 }, "due 31/12", "vat.html"],
+      ["IS 4th instalment", { filed: isF.length - 6, todo: 6, late: 0 }, "due 31/12", "vat.html"],
+      ["CNSS · November", { filed: 9, todo: 0, late: 2 }, "was due 10/12", "#"],
+      ["IR on salaries · November", { filed: 4, todo: 7, late: 0 }, "due 31/12", "#"],
+    ];
+    const DUE30 = RETURNS.reduce((n, [, c]) => n + c.todo, 0) + 11; // + the CNSS declarations due on 10 January
+    const LATE = RETURNS.reduce((n, [, c]) => n + c.late, 0);
+    const KPIS = [
+      { ico: "folders", l: "Active folders", v: ACTIVE.length, sub: `<span class="up">+2</span> since January`, href: "folders.html", sp: [18, 18, 19, 19, 20, 20, 21, 21, 21, 22, 22, ACTIVE.length] },
+      { ico: "inbox", l: "Documents to process", v: TO_PROCESS, sub: backlog[10] > TO_PROCESS ? `<span class="down">${backlog[10] - TO_PROCESS} fewer</span> than a week ago` : `<span class="up">${TO_PROCESS - backlog[10]} more</span> than a week ago`, href: "inbox.html", sp: backlog },
+      { ico: "edit", l: "Entries posted in December", v: fmt(ENTRIES.v[5]), sub: `<span class="up">+${Math.round((ENTRIES.v[5] / ENTRIES.prev - 1) * 100)}%</span> on the same days of November`, href: "documents.html", sp: [520, 560, 590, 610, 640, 684] },
+      { ico: "receipt", l: "Returns due in 30 days", v: DUE30, sub: `<span class="down">${LATE}</span> already late`, href: "vat.html", sp: [41, 38, 44, 40, 37, DUE30] },
+    ];
+    $("kpis").innerHTML = KPIS.map((k) => `<a class="db-kpi" href="${k.href}">
+      <span class="l">${icon(k.ico)} ${k.l}</span>
+      <span class="row"><b>${k.v}</b>${spark(k.sp)}</span><small>${k.sub}</small></a>`).join("");
+
+    // ------------------------------------------------------------ documents per week: two lines, crosshair and tooltip
+    const tip = document.createElement("div"); tip.className = "db-tip"; tip.setAttribute("role", "status");
+    let flowAsTable = false;
+    function drawFlow() {
+      const box = $("flow");
+      if (flowAsTable) {
+        box.innerHTML = `<table class="db-table"><thead><tr><th>Week</th><th>Received</th><th>Processed</th><th>Waiting at the end</th></tr></thead>
+          <tbody>${WEEKS.map((w, i) => `<tr><td>${w}</td><td>${RECEIVED[i]}</td><td>${PROCESSED[i]}</td><td>${backlog[i]}</td></tr>`).join("")}</tbody></table>`;
+        return;
+      }
+      const W = box.clientWidth || 700, H = 290, L = 34, R = 74, T = 10, B = 26;
+      const max = 90, min = 30; // lines need no zero baseline: the scale starts at 30 to show the weekly changes
+      const x = (i) => L + (i / (WEEKS.length - 1)) * (W - L - R), y = (v) => T + (1 - (v - min) / (max - min)) * (H - T - B);
+      const line = (vals, color) => {
+        return `<polyline points="${vals.map((v, i) => `${x(i)},${y(v)}`).join(" ")}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      };
+      const ticks = [30, 50, 70, 90];
+      // direct labels at the line ends, kept apart
+      let ly1 = y(RECEIVED[11]), ly2 = y(PROCESSED[11]);
+      if (Math.abs(ly1 - ly2) < 16) { const m = (ly1 + ly2) / 2; ly1 = m - 8 * Math.sign(ly2 - ly1 || 1); ly2 = m + 8 * Math.sign(ly2 - ly1 || 1); }
+      box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Documents received and processed per week, weeks 39 to 50">
+        ${ticks.map((t) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}"/><text class="ax" x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${t}</text>`).join("")}
+        ${WEEKS.map((w, i) => (i % 2 === 1) ? `<text class="ax" x="${x(i)}" y="${H - 6}" text-anchor="middle">${w}</text>` : "").join("")}
+        ${line(RECEIVED, "var(--c1)")}${line(PROCESSED, "var(--c2)")}
+        <text class="end" x="${x(11) + 10}" y="${ly1 + 4}">Received</text><text class="end" x="${x(11) + 10}" y="${ly2 + 4}">Processed</text>
+        <g id="xh" style="display:none"><line class="grid" id="xh-l" y1="${T}" y2="${H - B}" style="stroke:var(--border-strong)"/>
+          <circle id="xh-a" r="4.5" fill="var(--c1)" stroke="var(--surface)" stroke-width="2"/><circle id="xh-b" r="4.5" fill="var(--c2)" stroke="var(--surface)" stroke-width="2"/></g>
+        <rect id="hit" x="${L}" y="0" width="${W - L - R}" height="${H}" fill="transparent"/>
+      </svg>`;
+      box.appendChild(tip);
+      const hit = box.querySelector("#hit"), g = box.querySelector("#xh");
+      hit.onmousemove = (e) => {
+        const r = box.getBoundingClientRect(), px = e.clientX - r.left;
+        const i = Math.max(0, Math.min(11, Math.round(((px - L) / (W - L - R)) * 11)));
+        g.style.display = ""; box.querySelector("#xh-l").setAttribute("x1", x(i)); box.querySelector("#xh-l").setAttribute("x2", x(i));
+        box.querySelector("#xh-a").setAttribute("cx", x(i)); box.querySelector("#xh-a").setAttribute("cy", y(RECEIVED[i]));
+        box.querySelector("#xh-b").setAttribute("cx", x(i)); box.querySelector("#xh-b").setAttribute("cy", y(PROCESSED[i]));
+        tip.innerHTML = `<b>Week ${WEEKS[i].slice(1)}</b><i style="background:var(--c1)"></i>Received ${RECEIVED[i]}<br><i style="background:var(--c2)"></i>Processed ${PROCESSED[i]}<br><span style="opacity:.75">Waiting at the end: ${backlog[i]}</span>`;
+        tip.style.left = x(i) + "px"; tip.style.top = Math.min(y(RECEIVED[i]), y(PROCESSED[i])) + "px"; tip.classList.add("show");
+      };
+      hit.onmouseleave = () => { g.style.display = "none"; tip.classList.remove("show"); };
+    }
+    $("flow-table-btn").onclick = (e) => { flowAsTable = !flowAsTable; e.currentTarget.setAttribute("aria-pressed", flowAsTable); e.currentTarget.textContent = flowAsTable ? "Chart" : "Table"; drawFlow(); };
+    addEventListener("resize", drawFlow);
+
+    // ------------------------------------------------------------ deadlines
+    const DEADLINES = [
+      ["31", "Dec", "VAT return · November", `monthly filers · ${ACTIVE.filter((f) => f.vat === "Monthly").length} folders`, "In 15 days", true],
+      ["31", "Dec", "IS instalment (4th)", `${ACTIVE.filter((f) => f.tax === "IS").length} folders`, "In 15 days", true],
+      ["31", "Dec", "IR on salaries · November", "withholding · 11 folders", "In 15 days", true],
+      ["10", "Jan", "CNSS declaration · December", "11 folders with employees", "In 25 days", false],
+      ["31", "Jan", "VAT return · Q4", `quarterly filers · ${ACTIVE.filter((f) => f.vat === "Quarterly").length} folders`, "In 46 days", false],
+    ];
+    $("deadlines").innerHTML = DEADLINES.map(([d, m, t, s, when, soon]) => `<li><span class="d"><b>${d}</b><span>${m}</span></span>
+      <span class="t"><b style="font-weight:500">${t}</b><span>${s}</span></span><span class="badge ${soon ? "warn" : ""}">${soon ? icon("alert") : ""}${when}</span></li>`).join("");
+
+    $("returns").innerHTML = RETURNS.map(([t, c, due]) => {
+      const tot = c.filed + c.todo + c.late;
+      return `<div><div class="top"><span><b style="font-weight:500">${t}</b></span><span>${c.filed} of ${tot} filed · ${due}</span></div>
+        <div class="db-stack" role="img" aria-label="${t}: ${ST.map(([k, l]) => `${c[k]} ${l.toLowerCase()}`).join(", ")}">${ST.filter(([k]) => c[k]).map(([k, l, col]) =>
+          `<span style="flex:${c[k]};background:${col}" title="${l}: ${c[k]} folder${c[k] === 1 ? "" : "s"}"></span>`).join("")}</div></div>`;
+    }).join("");
+    $("ret-legend").innerHTML = ST.map(([, l, col]) => `<span><i style="background:${col}"></i>${l}</span>`).join("");
+
+    // ------------------------------------------------------------ team workload: one series, direct values
+    const TEAM = DEMO.users.filter((u) => u.active && ["Karim Tazi", "Hind Amrani", "Nadia Benali"].includes(`${u.first} ${u.last}`)).map((u) => {
+      const name = `${u.first} ${u.last}`, fs = ACTIVE.filter((f) => f.manager === name);
+      return { name, ini: (u.first[0] + u.last[0]).toUpperCase(), folders: fs.length, docs: fs.reduce((s, f) => s + docsOf(f), 0), returns: fs.filter((f) => f.vatDue).length };
+    });
+    const maxDocs = Math.max(...TEAM.map((t) => t.docs), 1);
+    $("team").innerHTML = `<thead><tr><th>Accountant</th><th class="num">Folders</th><th>Documents</th><th class="num">VAT due</th></tr></thead>
+      <tbody>${TEAM.map((t) => `<tr><td><span class="who"><span class="avatar">${t.ini}</span>${esc(t.name)}</span></td><td class="num">${t.folders}</td>
+        <td><span class="bar" style="width:${Math.round((t.docs / maxDocs) * 70)}px" title="${t.docs} documents"></span><b>${t.docs}</b></td><td class="num">${t.returns}</td></tr>`).join("")}</tbody>`;
+
+    // ------------------------------------------------------------ closing progress: stages are ordered, one colour, direct values
+    const STAGES = [["Not started", 4], ["In progress", 11], ["Under review", 5], ["Closed", 2]];
+    const nClose = STAGES.reduce((s, [, v]) => s + v, 0), maxS = Math.max(...STAGES.map(([, v]) => v));
+    $("closing").innerHTML = `<div style="display:flex;align-items:baseline;gap:8px;margin-bottom:10px"><b style="font:600 24px var(--display)">${Math.round((STAGES[3][1] / nClose) * 100)}%</b><span class="muted" style="font-size:12px">closed · ${STAGES[3][1]} of ${nClose} folders</span></div>
+      ${STAGES.map(([l, v]) => `<div class="db-hbar" title="${l}: ${v} of ${nClose} folders"><span>${l}</span><span class="tr"><i style="width:${(v / maxS) * 100}%"></i></span><b>${v}</b></div>`).join("")}`;
+
+    // ------------------------------------------------------------ needs attention: links to where it is fixed
+    const ATT = [
+      ["OCEANFISH", "No documents since October", "Nothing received for November or December", "collection.html", "Remind the client", "danger"],
+      ["ELKHAYAT", "CNSS declaration late", "November declaration was due on 10/12", "#", "Open the folder", "danger"],
+      ["ATLAS", "Transfer refused by the bank", "SCIERIE-NORD · 15,840.00 MAD · wrong RIB key", "payments.html", "See the payment file", "warn"],
+      ["ATLAS", "Bank statement not matched", "December statement · 6 lines waiting", "documents.html", "Match the lines", "warn"],
+      ["RIADZITOUN", "Nothing sent in December", "Usually sends 12 documents a month", "collection.html", "Remind the client", "warn"],
+    ];
+    $("att-sub").textContent = `${ATT.length} items · ${ATT.filter((a) => a[5] === "danger").length} urgent`;
+    $("attention").innerHTML = `<tbody>${ATT.map(([code, t, s, href, act, lvl]) => {
+      const f = DEMO.folders.find((x) => x.code === code);
+      return `<tr><td style="width:36px"><span class="sq-av" style="width:32px;height:32px;font-size:10px">${code.replace(/[^A-Z]/g, "").slice(0, 3)}</span></td>
+        <td style="width:220px"><a href="folder.html?code=${code}"><b>${code}</b></a><span class="muted" style="display:block;font-size:12px">${esc(f?.name || "")}</span></td>
+        <td class="what"><b>${t}</b><span>${s}</span></td>
+        <td style="width:110px"><span class="badge ${lvl === "danger" ? "bad" : "warn"}">${icon(lvl === "danger" ? "alert" : "info")} ${lvl === "danger" ? "Urgent" : "To do"}</span></td>
+        <td><a class="btn sm" href="${href}" ${href === "#" ? 'data-demo="This page is not designed yet."' : ""}>${act}</a></td></tr>`;
+    }).join("")}</tbody>`;
+
+    document.addEventListener("click", (e) => { if (e.target.closest('[data-open="messages"]')) $("msg-btn").click(); });
+    drawFlow();
+    languageHint();
+  </script>
+</body>
+</html>

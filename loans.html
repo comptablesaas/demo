@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Loans &amp; credits · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- FOL-13 · spec: product/docs/I. Comptabilite/1. Gestion du dossier/9. Liste des emprunts et credits.md -->
+<body data-page="loans">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div id="check"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 290px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a loan to see its schedule</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter loans">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Key, purpose or lender" aria-label="Search loans" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Type</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-type" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-type" value="Loan" /><span>Bank loans</span></label>
+        <label class="opt"><input type="radio" name="f-type" value="Leasing" /><span>Leasing</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Fully repaid loans</span><input type="checkbox" role="switch" id="f-repaid" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const LN = ACC.loans, AT = new Date(2026, 11, 31), AT_S = "31/12/2026";
+    const P = Object.fromEntries(LN.map((l) => [l.key, ACC.loanPosition(l, AT)]));
+    const iso = (s) => s.split("-").reverse().join("/");
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Folder management › Configuration", title: "Loans & credits",
+      sub: `what is left to repay at ${AT_S}, split for the balance sheet`,
+      actions: `<button class="btn" data-demo="Entries for the year's instalments are proposed in the OD journal (demo).">${icon("refresh")} Post ${AT.getFullYear()} instalments</button>
+        <button class="btn primary" id="add-btn">${icon("plus")} New loan</button>`,
+    });
+
+    // check against the ledger: bank loans only (leasing stays off the balance sheet under the CGNC)
+    const bank = LN.filter((l) => l.type === "Loan");
+    const computed = bank.reduce((t, l) => t + P[l.key].remaining, 0);
+    const ledger = -(LEDGER.trial().find((r) => r.account === "14810000")?.balance || 0);   // validated entries only
+    const diff = ledger - computed;
+    $("check").innerHTML = `<div class="notice ${Math.abs(diff) < 0.01 ? "ok" : "warn"}" style="margin-bottom:14px">${icon(Math.abs(diff) < 0.01 ? "check" : "alert")}<span>
+      <b>Check against the ledger at ${AT_S}.</b> Schedules: ${mad(computed)} MAD · account 1481: ${mad(ledger)} MAD.
+      ${Math.abs(diff) < 0.01 ? "They agree." : `Difference of <b>${mad(diff)} MAD</b>: the December bank statement, which pays the December instalment, is still a draft. <a href="#" data-demo="Opening the general ledger for 14810000 (demo).">See account 1481</a>`}</span></div>`;
+
+    const dash = `<span class="faint">—</span>`;
+    const sumOf = (k) => (rs) => mad(rs.reduce((t, l) => t + P[l.key][k], 0));
+    const grid = makeGrid($("grid"), {
+      key: (l) => l.key, sort: "start", dir: -1, totals: true,
+      rowClass: (l) => (P[l.key].repaid ? "inactive" : ""), onOpen: (l) => openLoan(l), empty: "No loan matches these filters.",
+      columns: [
+        { key: "key", label: "Key", cls: "code" },
+        { key: "label", label: "Purpose", render: (l) => `${l.label}${l.type === "Leasing" ? ` <span class="badge outline" title="Crédit-bail: rents are expenses (6132), nothing in 1481">Leasing</span>` : ""}${P[l.key].repaid ? ` <span class="badge outline">Repaid</span>` : ""}<span class="sub-line">${l.lender}</span>` },
+        { key: "start", label: "Start", render: (l) => iso(l.start) },
+        { key: "amount", label: "Amount", num: true, render: (l) => mad(l.amount), total: (rs) => mad(rs.reduce((t, l) => t + l.amount, 0)) },
+        { key: "rate", label: "Rate", num: true, render: (l) => `${l.rate.toFixed(2).replace(".", ",")} %` },
+        { key: "terms", label: "Repayment", sortable: false, render: (l) => `${P[l.key].count} × ${l.freq.toLowerCase()}<span class="sub-line">${l.method.toLowerCase()} · until ${dmy(P[l.key].end)}</span>` },
+        { key: "remaining", label: `Left at ${AT_S}`, num: true, sort: (l) => P[l.key].remaining, render: (l) => (P[l.key].remaining ? mad(P[l.key].remaining) : dash), total: sumOf("remaining") },
+        { key: "within", label: "Within a year", num: true, sort: (l) => P[l.key].within, title: "Due in 2027: shown as current debt", render: (l) => (P[l.key].within ? mad(P[l.key].within) : dash), total: sumOf("within") },
+        { key: "after", label: "After a year", num: true, sort: (l) => P[l.key].after, render: (l) => (P[l.key].after ? mad(P[l.key].after) : dash), total: sumOf("after") },
+      ],
+    });
+
+    function draw() {
+      const q = ($("fq").value || "").toLowerCase(), type = chipValue("f-type");
+      const rows = LN.filter((l) => (!P[l.key].repaid || $("f-repaid").checked) && (!type || l.type === type)
+        && (!q || `${l.key} ${l.label} ${l.lender}`.toLowerCase().includes(q)));
+      const list = grid.render(rows);
+      $("count").textContent = `${list.length} of ${LN.length} shown · positions at ${AT_S}`;
+      const used = !!q + !!type + $("f-repaid").checked;
+      setFilterState({ count: used, shown: `${list.length} of ${LN.length} loans shown`, onClear: () => {
+        $("fq").value = ""; chipReset("f-type"); $("f-repaid").checked = false; draw();
+      } });
+    }
+
+    // ---------------------------------------------------------------- one loan and its schedule
+    function openLoan(l) {
+      const isNew = !l;
+      l = l || { key: "", type: "Loan", label: "", lender: "", start: "2026-12-01", amount: 0, rate: 0, months: 60, freq: "Monthly", method: "Constant instalment", accounts: { long: "14810000", short: "14810000", interest: "63110000", bank: "BQ1" }, attachment: "" };
+      const p = isNew ? null : P[l.key], s = isNew ? [] : ACC.schedule(l), y = AT.getFullYear();
+      const d = showDrawer(`
+        <div class="form-head">
+          <span class="folder-badge">${icon("bank")}</span>
+          <div class="ttl"><h2>${isNew ? "New loan" : l.label}</h2><div class="muted">${isNew ? "A bank loan or a leasing contract" : `${l.key} · ${l.lender}`}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button>
+        </div>
+        <div class="tabs">
+          <button class="tab ${isNew ? "active" : ""}" data-tab="terms">Terms</button>
+          ${isNew ? "" : `<button class="tab active" data-tab="sched">Schedule <span class="count">${s.length}</span></button>`}
+        </div>
+        <div class="body">
+          <div class="tab-pane ${isNew ? "active" : ""}" data-pane="terms"><div class="section"><div class="grid-2">
+            <div class="field"><label>Key <span class="req">*</span></label><input class="input mono" value="${l.key}" ${isNew ? 'placeholder="EMP-2026-03"' : "readonly"} /></div>
+            <div class="field"><label>Type</label><select class="input"><option ${l.type === "Loan" ? "selected" : ""}>Loan</option><option ${l.type === "Leasing" ? "selected" : ""}>Leasing</option></select></div>
+            <div class="field"><label>Purpose <span class="req">*</span></label><input class="input" value="${l.label}" /></div>
+            <div class="field"><label>Lender</label><input class="input" value="${l.lender}" /></div>
+            <div class="field"><label>Amount (MAD)</label><input class="input mono" value="${l.amount || ""}" /></div>
+            <div class="field"><label>Yearly rate (%)</label><input class="input mono" value="${l.rate || ""}" /></div>
+            <div class="field"><label>First release</label><input class="input mono" value="${iso(l.start)}" /></div>
+            <div class="field"><label>Length (months)</label><input class="input mono" value="${l.months}" /></div>
+            <div class="field"><label>Instalments</label><select class="input">${["Monthly", "Quarterly"].map((f) => `<option ${f === l.freq ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+            <div class="field"><label>Method</label><select class="input">${["Constant instalment", "Constant capital"].map((f) => `<option ${f === l.method ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+          </div></div>
+          <div class="section"><div class="section-title"><h3>Accounts</h3></div><div class="grid-2">
+            <div class="field"><label>Loan account</label><input class="input mono" value="${l.accounts.long || "—"}" /></div>
+            <div class="field"><label>Interest</label><input class="input mono" value="${l.accounts.interest}" /><div class="hint">${ACC.accountLabel(l.accounts.interest) || (l.type === "Leasing" ? "Redevances de crédit-bail" : "")}</div></div>
+            <div class="field"><label>Paid from journal</label><input class="input mono" value="${l.accounts.bank}" /></div>
+            <div class="field"><label>Contract</label>${l.attachment ? `<a href="#" data-demo="Opening ${l.attachment} (demo).">${icon("clip")} ${l.attachment}</a>` : `<button class="btn sm" data-demo="Attach the contract (demo).">${icon("clip")} Attach</button>`}</div>
+          </div></div>
+        </div>
+        ${isNew ? "" : `<div class="tab-pane active" data-pane="sched">
+          <div class="section">
+            <div class="grid-2" style="margin-bottom:12px">
+              <div><div class="muted" style="font-size:12px">Instalment</div><div class="mono" style="font-weight:600">${mad(p.payment)} MAD</div></div>
+              <div><div class="muted" style="font-size:12px">Left at ${AT_S}</div><div class="mono" style="font-weight:600">${mad(p.remaining)} MAD</div></div>
+              <div><div class="muted" style="font-size:12px">Due within a year</div><div class="mono">${mad(p.within)}</div></div>
+              <div><div class="muted" style="font-size:12px">Due after a year</div><div class="mono">${mad(p.after)}</div></div>
+            </div>
+            <div class="table-wrap" style="border:1px solid var(--border);border-radius:8px;max-height:calc(100vh - 330px)"><table class="data">
+              <thead><tr><th class="num">No.</th><th>Due</th><th class="num">Capital</th><th class="num">Interest</th><th class="num">Instalment</th><th class="num">Left</th></tr></thead>
+              <tbody>${s.map((r) => `<tr class="${r.date.getFullYear() === y ? "selected" : r.date <= AT ? "inactive" : ""}"><td class="num mono">${r.n}</td><td>${dmy(r.date)}</td><td class="num mono">${mad(r.capital)}</td><td class="num mono">${mad(r.interest)}</td><td class="num mono">${mad(r.payment)}</td><td class="num mono">${mad(r.remaining)}</td></tr>`).join("")}</tbody>
+              <tfoot><tr><td></td><td>Total</td><td class="num mono">${mad(s.reduce((t, r) => t + r.capital, 0))}</td><td class="num mono">${mad(s.reduce((t, r) => t + r.interest, 0))}</td><td class="num mono">${mad(s.reduce((t, r) => t + r.payment, 0))}</td><td></td></tr></tfoot>
+            </table></div>
+            <div class="hint" style="margin-top:8px">Highlighted: instalments due in ${y}. Greyed: already paid.</div>
+          </div>
+        </div>`}
+        </div>
+        <div class="form-foot">
+          ${isNew ? "" : `<button class="btn sm" data-demo="Schedule exported to Excel (demo: no file).">${icon("export")} Excel</button>`}
+          <span class="grow"></span>
+          <button class="btn" data-close>Cancel</button>
+          <button class="btn primary" data-demo="${isNew ? "Created" : "Saved"} (demo: nothing is saved)." data-close>${isNew ? "Create" : "Save"}</button>
+        </div>`);
+      wireTabs(d);
+      // open the schedule at this year's instalments
+      const cur = d.querySelector("[data-pane=sched] tbody tr.selected"), wrap = cur?.closest(".table-wrap");
+      if (cur) wrap.scrollTop = cur.offsetTop - 40;
+    }
+
+    $("add-btn").onclick = () => openLoan(null);
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-type"], #f-repaid').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

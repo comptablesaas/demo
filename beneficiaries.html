@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Beneficiaries &amp; employees · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- FOL-11 · spec: product/docs/I. Comptabilite/1. Gestion du dossier/7. Beneficiaires et employes.md -->
+<body data-page="beneficiaries">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice" id="law" style="margin-bottom:14px"><span><b>Personal data (law 09-08).</b> CIN, CNSS number and RIB are masked. Showing them in full is recorded in the audit log, and only users with the "Personal data" right can do it.</span></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 270px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a person to open the record</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter beneficiaries">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Name, key or city" aria-label="Search beneficiaries" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Type</h3>
+      <div class="fp-chips" id="type-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Missing details</h3>
+      <label class="fp-switch"><span>No RIB</span><input type="checkbox" role="switch" id="f-norib" /></label>
+      <label class="fp-switch"><span>Employee without CNSS number</span><input type="checkbox" role="switch" id="f-nocnss" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const BN = ACC.beneficiaries, TYPES = ["Employee", "Director", "Self-employed", "Other"];
+    $("law").insertAdjacentHTML("afterbegin", icon("lock"));
+    const revealed = new Set();   // "key:field" shown in full in this session
+    const name = (b) => [b.first, b.last].filter(Boolean).join(" ");
+    const mask = (v, keep = 4) => (v ? "••••" + v.slice(-keep) : "");
+    const secret = (b, f, fmt = (x) => x) => (!b[f] ? `<span class="faint">—</span>`
+      : revealed.has(`${b.key}:${f}`) ? `<span class="mono">${fmt(b[f])}</span>`
+      : `<span class="mono faint">${mask(b[f])}</span> <button class="icon-btn sm" data-reveal="${b.key}:${f}" title="Show in full (recorded in the audit log)">${icon("eye")}</button>`);
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Folder management › Configuration", title: "Beneficiaries & employees",
+      sub: "people paid by the company: salaries, fees, directors' pay",
+      actions: `<button class="btn primary" id="add-btn">${icon("plus")} New beneficiary</button>`,
+    });
+    $("type-chips").innerHTML = [["", "All"], ...TYPES.map((t) => [t, t])].map(([v, l], i) =>
+      `<label class="opt"><input type="radio" name="f-type" value="${v}" ${i ? "" : "checked"} /><span>${l}</span></label>`).join("");
+
+    const dash = `<span class="faint">—</span>`;
+    const grid = makeGrid($("grid"), {
+      key: (b) => b.key, sort: "name", groupBy: (b) => b.type, groupOrder: TYPES,
+      onOpen: (b) => openBeneficiary(b), empty: "Nobody matches these filters.",
+      columns: [
+        { key: "key", label: "Key", cls: "code" },
+        { key: "name", label: "Name", sort: (b) => b.last, render: (b) => `${name(b)}${b.note ? `<span class="sub-line">${b.note}</span>` : ""}` },
+        { key: "cin", label: "CIN", sortable: false, render: (b) => secret(b, "cin") },
+        { key: "cnss", label: "CNSS", sortable: false, render: (b) => (b.type === "Employee" && !b.cnss ? `<span class="badge warn">Missing</span>` : secret(b, "cnss")) },
+        { key: "ice", label: "ICE", cls: "mono", render: (b) => b.ice || dash },
+        { key: "account", label: "Account", cls: "mono", render: (b) => `<span title="${ACC.accountLabel(b.account)}">${b.account}</span>` },
+        { key: "amount", label: "Usual amount", num: true, render: (b) => (b.amount ? mad(b.amount) : dash) },
+        { key: "rib", label: "RIB", sortable: false, render: (b) => (b.rib ? secret(b, "rib", ribFmt) : `<span class="badge warn">Missing</span>`) },
+        { key: "city", label: "City" },
+      ],
+    });
+
+    function draw() {
+      const q = ($("fq").value || "").toLowerCase(), type = chipValue("f-type");
+      const rows = BN.filter((b) => (!type || b.type === type) && (!$("f-norib").checked || !b.rib)
+        && (!$("f-nocnss").checked || (b.type === "Employee" && !b.cnss))
+        && (!q || `${b.key} ${name(b)} ${b.city}`.toLowerCase().includes(q)));
+      const list = grid.render(rows);
+      $("grid").querySelectorAll("[data-reveal]").forEach((btn) => (btn.onclick = (e) => {
+        e.stopPropagation(); revealed.add(btn.dataset.reveal); draw();
+        toast("Shown in full. Recorded in the audit log.");
+      }));
+      $("count").textContent = `${list.length} of ${BN.length} shown · ${BN.filter((b) => !b.rib).length} without a RIB`;
+      const used = !!q + !!type + $("f-norib").checked + $("f-nocnss").checked;
+      setFilterState({ count: used, shown: `${list.length} of ${BN.length} shown`, onClear: () => {
+        $("fq").value = ""; chipReset("f-type"); $("f-norib").checked = $("f-nocnss").checked = false; draw();
+      } });
+    }
+
+    // ---------------------------------------------------------------- one person
+    function openBeneficiary(b) {
+      const isNew = !b;
+      b = b || { key: "", first: "", last: "", type: "Employee", cin: "", cnss: "", email: "", phone: "", account: "44320000", amount: 0, rib: "", city: "" };
+      const v = (x) => (x == null ? "" : String(x).replace(/"/g, "&quot;"));
+      const show = (f) => isNew || revealed.has(`${b.key}:${f}`);
+      const d = showDrawer(`
+        <div class="form-head">
+          <span class="folder-badge">${isNew ? icon("userPlus") : (b.first[0] || "") + (b.last[0] || "")}</span>
+          <div class="ttl"><h2>${isNew ? "New beneficiary" : name(b)}</h2><div class="muted">${isNew ? "An employee, a director or a person paid fees" : `${b.key} · ${b.type}`}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button>
+        </div>
+        <div class="body">
+          <div class="section"><div class="grid-2">
+            <div class="field"><label>Key <span class="req">*</span></label><input class="input mono" value="${v(b.key)}" ${isNew ? 'placeholder="EMP-004"' : "readonly"} /></div>
+            <div class="field"><label for="b-type">Type <span class="req">*</span></label><select class="input" id="b-type">${TYPES.map((t) => `<option ${t === b.type ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+            <div class="field"><label>Last name or company <span class="req">*</span></label><input class="input" value="${v(b.last)}" /></div>
+            <div class="field"><label>First name</label><input class="input" value="${v(b.first)}" /></div>
+          </div></div>
+          <div class="section"><div class="section-title"><h3>Identifiers</h3><p>Personal data · law 09-08</p></div><div class="grid-2">
+            <div class="field person"><label>CIN</label><input class="input mono" value="${show("cin") ? v(b.cin) : mask(b.cin)}" ${show("cin") ? "" : "readonly"} placeholder="AB123456" /></div>
+            <div class="field employee"><label>CNSS number</label><input class="input mono" value="${show("cnss") ? v(b.cnss) : mask(b.cnss)}" ${show("cnss") ? "" : "readonly"} maxlength="9" placeholder="9 digits" /></div>
+            <div class="field fees"><label>ICE</label><input class="input mono" value="${v(b.ice)}" maxlength="15" placeholder="If a business" /></div>
+            ${isNew || ["cin", "cnss"].every(show) ? "" : `<div class="field span-2"><button class="btn sm" id="b-reveal" style="justify-self:start">${icon("eye")} Show in full</button><div class="hint">Recorded in the audit log with your name and the time.</div></div>`}
+          </div></div>
+          <div class="section"><div class="section-title"><h3>Payment</h3></div><div class="grid-2">
+            <div class="field"><label>Account</label><input class="input mono" value="${v(b.account)}" list="b-acc" /><datalist id="b-acc"><option value="44320000">Rémunérations dues au personnel</option><option value="44630000">Comptes courants des associés</option><option value="44110000">Fournisseurs</option></datalist>
+              <div class="hint">${ACC.accountLabel(b.account)}</div></div>
+            <div class="field"><label>Usual amount (MAD)</label><input class="input mono" value="${b.amount || ""}" inputmode="decimal" /><div class="hint">Proposed when the payment entry is made.</div></div>
+            <div class="field span-2"><label>RIB</label><input class="input mono" value="${show("rib") ? v(b.rib) : mask(b.rib)}" ${show("rib") ? "" : "readonly"} maxlength="24" placeholder="24 digits" /></div>
+          </div></div>
+          <div class="section"><div class="section-title"><h3>Contact</h3></div><div class="grid-2">
+            <div class="field"><label>Email</label><input class="input" value="${v(b.email)}" /></div>
+            <div class="field"><label>Phone</label><input class="input" value="${v(b.phone)}" /></div>
+            <div class="field"><label>City</label><input class="input" value="${v(b.city)}" /></div>
+          </div></div>
+        </div>
+        <div class="form-foot">
+          ${isNew ? "" : `<button class="btn danger" data-demo="Deactivated: kept for past entries (demo).">Deactivate</button>`}
+          <span class="grow"></span>
+          <button class="btn" data-close>Cancel</button>
+          <button class="btn primary" data-demo="${isNew ? "Created" : "Saved"} (demo: nothing is saved)." data-close>${isNew ? "Create" : "Save"}</button>
+        </div>`);
+      const type = d.querySelector("#b-type");
+      const upd = () => {
+        d.querySelectorAll(".employee").forEach((el) => (el.style.display = type.value === "Employee" ? "" : "none"));
+        d.querySelectorAll(".person").forEach((el) => (el.style.display = type.value === "Other" ? "none" : ""));
+        d.querySelectorAll(".fees").forEach((el) => (el.style.display = type.value === "Self-employed" || type.value === "Other" ? "" : "none"));
+      };
+      type.onchange = upd; upd();
+      const rv = d.querySelector("#b-reveal");
+      if (rv) rv.onclick = () => { ["cin", "cnss", "rib"].forEach((f) => revealed.add(`${b.key}:${f}`)); draw(); openBeneficiary(b); toast("Shown in full. Recorded in the audit log."); };
+    }
+
+    $("add-btn").onclick = () => openBeneficiary(null);
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-type"], #f-norib, #f-nocnss').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

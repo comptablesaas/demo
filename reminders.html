@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Payment reminders · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- TRE-04 · spec: product/docs/II. Gestion/4. Tresorerie/4. Gestion des rappels.md -->
+<body data-page="reminders">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="grid-card">
+      <div class="tabs" id="tabs" role="tablist">
+        <button class="tab active" data-tab="send" role="tab"></button>
+        <button class="tab" data-tab="hist" role="tab"></button>
+        <button class="tab" data-tab="set" role="tab"></button>
+      </div>
+      <div class="tab-pane active" data-pane="send">
+        <div class="toolbar" id="bar"></div>
+        <div class="table-wrap" style="max-height:calc(100vh - 290px)"><table class="data" id="grid"></table></div>
+        <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Customers with invoices overdue, from the customer open items</span></div>
+      </div>
+      <div class="tab-pane" data-pane="hist">
+        <div class="table-wrap" style="max-height:calc(100vh - 250px)"><table class="data" id="hist"></table></div>
+      </div>
+      <div class="tab-pane" data-pane="set"><div class="rm-set" id="set"></div></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter reminders">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Customer" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Also customers not due for a reminder yet</span><input type="checkbox" role="switch" id="f-wait" /></label>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-lvl" value="" checked /><span>Any level</span></label>
+        <label class="opt"><input type="radio" name="f-lvl" value="1" /><span>First reminder</span></label>
+        <label class="opt"><input type="radio" name="f-lvl" value="2" /><span>Second</span></label>
+        <label class="opt"><input type="radio" name="f-lvl" value="3" /><span>Formal notice</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TODAY = LEDGER.TODAY, F = DEMO.currentFolder(), H = GES.reminders;
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const day = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    const SET = { max: 3, between: 15, grace: 10, minAmount: 200, penalties: true, sender: "client" };
+    const LEVEL = { 1: "First reminder", 2: "Second reminder", 3: "Formal notice" };
+    const TEXTS = {
+      fr: { 1: ["Rappel de paiement · [COMPANY]", "Madame, Monsieur,\n\nSauf erreur de notre part, les factures suivantes restent impayées à ce jour :\n\n[INVOICES]\n\nTotal dû : [TOTAL] MAD.\n\nNous vous remercions de bien vouloir procéder à leur règlement dans les meilleurs délais. Si votre paiement a croisé ce courrier, merci de ne pas en tenir compte.\n\nCordialement,\n[SIGNATURE]"],
+        2: ["Second rappel · factures impayées", "Madame, Monsieur,\n\nMalgré notre rappel du [LASTDATE], les factures suivantes restent impayées :\n\n[INVOICES]\n\nTotal dû : [TOTAL] MAD.\n\n[PENALTY]\n\nMerci de régulariser sous 8 jours.\n\n[SIGNATURE]"],
+        3: ["Mise en demeure de payer", "Madame, Monsieur,\n\nNous vous mettons en demeure de régler sous 8 jours la somme de [TOTAL] MAD au titre des factures suivantes :\n\n[INVOICES]\n\n[PENALTY]\n\nÀ défaut, nous transmettrons le dossier à notre conseil.\n\n[SIGNATURE]"] },
+      ar: { 1: ["تذكير بالأداء · [COMPANY]", "السيد(ة) المحترم(ة)،\n\nنذكركم بأن الفواتير التالية لم تُؤدَّ بعد:\n\n[INVOICES]\n\nالمبلغ المستحق: [TOTAL] درهم.\n\nنرجو منكم التفضل بأدائها في أقرب الآجال.\n\nمع خالص التحيات،\n[SIGNATURE]"],
+        2: ["تذكير ثانٍ · فواتير غير مؤداة", "السيد(ة) المحترم(ة)،\n\nرغم تذكيرنا بتاريخ [LASTDATE]، لا تزال الفواتير التالية غير مؤداة:\n\n[INVOICES]\n\nالمبلغ المستحق: [TOTAL] درهم.\n\n[PENALTY]\n\n[SIGNATURE]"],
+        3: ["إنذار بالأداء", "السيد(ة) المحترم(ة)،\n\nنُنذركم بأداء مبلغ [TOTAL] درهم داخل أجل 8 أيام.\n\n[INVOICES]\n\n[PENALTY]\n\n[SIGNATURE]"] },
+      en: { 1: ["Payment reminder · [COMPANY]", "Dear Sir or Madam,\n\nOur records show these invoices still unpaid:\n\n[INVOICES]\n\nTotal due: [TOTAL] MAD.\n\nPlease arrange payment at your earliest convenience. If you have already paid, please ignore this letter.\n\nKind regards,\n[SIGNATURE]"],
+        2: ["Second reminder · unpaid invoices", "Dear Sir or Madam,\n\nDespite our reminder of [LASTDATE], these invoices are still unpaid:\n\n[INVOICES]\n\nTotal due: [TOTAL] MAD.\n\n[PENALTY]\n\nPlease settle within 8 days.\n\n[SIGNATURE]"],
+        3: ["Formal notice to pay", "Dear Sir or Madam,\n\nWe formally require payment of [TOTAL] MAD within 8 days for these invoices:\n\n[INVOICES]\n\n[PENALTY]\n\n[SIGNATURE]"] },
+    };
+    const PENALTY = { fr: "Conformément à la loi 69-21, tout retard de paiement ouvre droit à des pénalités de retard.", ar: "طبقاً للقانون 69-21، يترتب عن كل تأخير في الأداء غرامات تأخير.", en: "Under law 69-21, late payment gives the right to late-payment penalties." };
+    const KEYS = [["[COMPANY]", "the client company"], ["[CUSTOMER]", "the customer's name"], ["[INVOICES]", "list of overdue invoices"], ["[TOTAL]", "amount due"], ["[LASTDATE]", "date of the last reminder"], ["[PENALTY]", "penalty sentence, if on"], ["[SIGNATURE]", "sender's signature"]];
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Treasury", title: `Payment reminders <span class="later-tag">After V1</span>`, sub: "letters to the client's late customers, level by level",
+      actions: `<a class="btn" href="openitems-c.html">${icon("wallet")} Customer open items</a>` });
+
+    // ---------------------------------------------------------------- who needs a reminder
+    function candidates() {
+      return ACC.thirdParties.filter((t) => t.types.includes("C")).map((t) => {
+        const late = LEDGER.open(t.key).filter((l) => l.account === "34210000" && l.debit && l.due && day(l.due, SET.grace) < TODAY);
+        const amount = late.reduce((s, l) => s + l.debit, 0);
+        const last = H.filter((r) => r.tp === t.key).sort((a, b) => b.date - a.date)[0];
+        const level = Math.min(SET.max, last && last.status !== "Paid since" ? last.level + 1 : 1);
+        const next = last ? day(last.date, SET.between) : TODAY;
+        const oldest = late.reduce((m, l) => Math.max(m, Math.floor((TODAY - l.due) / 864e5)), 0);
+        return { t, late, amount, last, level, next, wait: next > TODAY, oldest, channel: t.invoiceEmail || t.email ? "Email" : "Printed" };
+      }).filter((c) => c.late.length && c.amount >= SET.minAmount);
+    }
+    const picked = new Set();
+    const grid = makeGrid($("grid"), {
+      key: (c) => c.t.key, sort: "amount", dir: -1, onOpen: (c) => preview(c), empty: "No customer needs a reminder.",
+      rowClass: (c) => (c.wait ? "inactive" : ""),
+      columns: [
+        { key: "pick", label: "", sortable: false, w: "34px", render: (c) => `<input type="checkbox" data-pick="${c.t.key}" ${picked.has(c.t.key) ? "checked" : ""} ${c.wait ? "disabled" : ""} aria-label="Select" />` },
+        { key: "name", label: "Customer", sort: (c) => c.t.name, render: (c) => `<b>${esc(c.t.name)}</b><span class="sub-line">${esc(c.t.invoiceEmail || c.t.email || "No email: printed letter")}</span>` },
+        { key: "n", label: "Invoices", num: true, sort: (c) => c.late.length, render: (c) => c.late.length },
+        { key: "amount", label: "Overdue", num: true, render: (c) => mad(c.amount) },
+        { key: "oldest", label: "Oldest", num: true, render: (c) => `<span class="${c.oldest > 60 ? "neg" : ""}">${c.oldest} d</span>` },
+        { key: "last", label: "Last reminder", sort: (c) => +(c.last?.date || 0), render: (c) => (c.last ? `${LEVEL[c.last.level]} · ${dmy(c.last.date)}<span class="sub-line">${c.last.status}</span>` : `<span class="faint">—</span>`) },
+        { key: "level", label: "Next", sort: (c) => c.level, render: (c) => (c.wait ? `<span class="badge">Wait until ${dmy(c.next)}</span>` : `<span class="badge ${c.level === 3 ? "bad" : c.level === 2 ? "warn" : "info"}">${LEVEL[c.level]}</span>`) },
+        { key: "ch", label: "Sent by", render: (c) => `${icon(c.channel === "Email" ? "send" : "doc", "sm-ico")} ${c.channel}` },
+        { key: "act", label: "", sortable: false, render: (c) => `<button class="btn sm" data-prev="${c.t.key}">${icon("eye")} Preview</button>` },
+      ],
+    });
+
+    function drawSend() {
+      const q = $("fq").value.trim().toLowerCase(), lvl = chipValue("f-lvl"), all = candidates();
+      const rows = all.filter((c) => ($("f-wait").checked || !c.wait) && (!lvl || c.level === +lvl) && (!q || c.t.name.toLowerCase().includes(q)));
+      [...picked].forEach((k) => { if (!rows.some((c) => c.t.key === k && !c.wait)) picked.delete(k); });
+      grid.render(rows);
+      $("grid").querySelectorAll("[data-pick]").forEach((c) => (c.onchange = () => { c.checked ? picked.add(c.dataset.pick) : picked.delete(c.dataset.pick); bar(rows); }));
+      $("grid").querySelectorAll("[data-prev]").forEach((b) => (b.onclick = () => preview(rows.find((c) => c.t.key === b.dataset.prev))));
+      bar(rows);
+      $("count").textContent = `${rows.length} customers · ${mad(rows.reduce((t, c) => t + c.amount, 0))} MAD overdue`;
+      tabs(all);
+      const used = !!q + !!lvl + $("f-wait").checked;
+      setFilterState({ count: used, shown: $("count").textContent, onClear: () => { $("fq").value = ""; chipReset("f-lvl"); $("f-wait").checked = false; drawSend(); } });
+    }
+    function bar(rows) {
+      const ready = rows.filter((c) => !c.wait);
+      $("bar").innerHTML = `<label class="fp-switch" style="margin:0"><span>Select all ready (${ready.length})</span><input type="checkbox" role="switch" id="all" ${ready.length && ready.every((c) => picked.has(c.t.key)) ? "checked" : ""} /></label>
+        <span class="muted">Tolerance: ${SET.grace} days after the due date, from ${SET.minAmount} MAD · ${SET.between} days between two reminders</span><span class="grow"></span>
+        <button class="btn primary" id="send-btn" ${picked.size ? "" : "disabled"}>${icon("send")} Send ${picked.size || ""} reminder${picked.size > 1 ? "s" : ""}…</button>`;
+      $("all").onchange = (e) => { ready.forEach((c) => (e.target.checked ? picked.add(c.t.key) : picked.delete(c.t.key))); drawSend(); };
+      $("send-btn").onclick = () => send(rows.filter((c) => picked.has(c.t.key)));
+    }
+
+    // ---------------------------------------------------------------- the letter
+    function letter(c, lang = "fr") {
+      const [subj, body] = TEXTS[lang][c.level];
+      const inv = c.late.map((l) => `• ${l.entry.ref} · ${dmy(l.entry.date)} · ${lang === "ar" ? "" : "échéance "}${dmy(l.due)} · ${mad(l.debit)} MAD`).join("\n");
+      const fill = (s) => s.replace(/\[COMPANY\]/g, F.name).replace(/\[CUSTOMER\]/g, c.t.name).replace(/\[INVOICES\]/g, inv).replace(/\[TOTAL\]/g, mad(c.amount))
+        .replace(/\[LASTDATE\]/g, c.last ? dmy(c.last.date) : "…").replace(/\[PENALTY\]/g, SET.penalties ? PENALTY[lang] : "").replace(/\[SIGNATURE\]/g, SET.sender === "client" ? `${F.contact}\n${F.name}` : `${DEMO.firm.name}, pour le compte de ${F.name}`);
+      return { subject: fill(subj), body: fill(body).replace(/\n{3,}/g, "\n\n") };
+    }
+    function preview(c, lang = "fr") {
+      const L = letter(c, lang);
+      const o = showDialog(`
+        <div class="dialog-head"><h2>${LEVEL[c.level]} · ${esc(c.t.name)}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <div class="btn-group">${[["fr", "Français"], ["ar", "العربية"], ["en", "English"]].map(([k, l]) => `<button class="btn sm ${k === lang ? "on" : ""}" data-lang="${k}">${l}</button>`).join("")}</div>
+          <div class="paper rm-letter" ${lang === "ar" ? 'dir="rtl"' : ""}>
+            <div class="p-from"><b>${esc(F.name)}</b><br>${F.city} · ICE ${F.ice}</div>
+            <div class="p-to">${esc(c.t.name)}<br>${esc(c.t.city)}</div>
+            <div><b>${esc(L.subject)}</b><br><span style="color:#666">${F.city}, ${dmy(TODAY)}</span></div>
+            <div style="white-space:pre-wrap">${esc(L.body)}</div>
+          </div>
+          <div class="hint">${c.channel === "Email" ? `Sent by email to ${esc(c.t.invoiceEmail || c.t.email)}, with copies of the invoices attached.` : "No email for this customer: the letter is printed and posted."}</div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Close</button>${c.wait ? "" : `<button class="btn primary" id="pv-send">${icon("send")} Send this one</button>`}</div>`, "wide");
+      o.querySelectorAll("[data-lang]").forEach((b) => (b.onclick = () => preview(c, b.dataset.lang)));
+      const s = o.querySelector("#pv-send"); if (s) s.onclick = () => send([c], true);
+    }
+    function send(list, direct) {
+      const go = () => {
+        list.forEach((c) => H.push({ tp: c.t.key, level: c.level, date: new Date(TODAY), channel: c.channel, invoices: c.late.length, amount: c.amount, status: "Sent", by: `${DEMO.me.first} ${DEMO.me.last}` }));
+        picked.clear(); closeDialog();
+        const mail = list.filter((c) => c.channel === "Email").length;
+        toast(`${list.length} reminder${list.length > 1 ? "s" : ""} done: ${mail} by email${list.length - mail ? `, ${list.length - mail} to print` : ""}. They are in the history.`);
+        drawSend(); drawHist();
+      };
+      if (direct) return go();
+      const o = showDialog(`
+        <div class="dialog-head"><h2>Send ${list.length} reminder${list.length > 1 ? "s" : ""}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          ${list.map((c) => `<div class="kv"><span>${esc(c.t.name)} · ${LEVEL[c.level]}</span><span class="mono">${mad(c.amount)} · ${c.channel}</span></div>`).join("")}
+          <div class="notice">${icon("info")}<div>Emails leave from the server in the name of ${SET.sender === "client" ? `${esc(F.name)} (the client's address must be set up)` : DEMO.firm.name}. Printed letters open as one PDF.</div></div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="go">${icon("send")} Send</button></div>`, "sm");
+      o.querySelector("#go").onclick = go;
+    }
+
+    // ---------------------------------------------------------------- history
+    const hist = makeGrid($("hist"), {
+      key: (r) => r.tp + +r.date + r.level, sort: "date", dir: -1,
+      columns: [
+        { key: "date", label: "Date", sort: (r) => +r.date, render: (r) => dmy(r.date) },
+        { key: "tp", label: "Customer", sort: (r) => TP[r.tp].name, render: (r) => esc(TP[r.tp].name) },
+        { key: "level", label: "Level", render: (r) => LEVEL[r.level] },
+        { key: "invoices", label: "Invoices", num: true },
+        { key: "amount", label: "Amount", num: true, render: (r) => mad(r.amount) },
+        { key: "channel", label: "Sent by" },
+        { key: "by", label: "By" },
+        { key: "status", label: "Since", render: (r) => `<span class="badge ${r.status === "Paid since" ? "ok" : r.status === "Opened" ? "info" : ""}">${r.status}</span>` },
+      ],
+    });
+    function drawHist() { hist.render(H); }
+
+    // ---------------------------------------------------------------- settings
+    let sLang = "fr", sLevel = 1;
+    function drawSet() {
+      const [subj, body] = TEXTS[sLang][sLevel];
+      $("set").innerHTML = `
+        <section class="rm-gen">
+          <div class="mega-title">General · ${F.code}</div>
+          <div class="grid-2">
+            <div class="field"><label>Highest level</label><select class="input" data-s="max">${[1, 2, 3].map((n) => `<option ${n === SET.max ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+            <div class="field"><label>Days between two reminders</label><input class="input mono" data-s="between" value="${SET.between}" /></div>
+            <div class="field"><label>Days of grace after the due date</label><input class="input mono" data-s="grace" value="${SET.grace}" /></div>
+            <div class="field"><label>Smallest amount to remind (MAD)</label><input class="input mono" data-s="minAmount" value="${SET.minAmount}" /></div>
+          </div>
+          <label class="fp-switch"><span>Mention late-payment penalties (law 69-21)</span><input type="checkbox" role="switch" id="s-pen" ${SET.penalties ? "checked" : ""} /></label>
+          <div class="field"><label>Sent in the name of</label><div class="fp-chips">
+            <label class="opt"><input type="radio" name="s-from" value="client" ${SET.sender === "client" ? "checked" : ""} /><span>${esc(F.name)}</span></label>
+            <label class="opt"><input type="radio" name="s-from" value="firm" ${SET.sender === "firm" ? "checked" : ""} /><span>${DEMO.firm.name}, on its behalf</span></label></div></div>
+        </section>
+        <section class="rm-texts">
+          <div class="rm-tbar">
+            <div class="btn-group">${[1, 2, 3].map((n) => `<button class="btn sm ${n === sLevel ? "on" : ""}" data-lv="${n}">${n}. ${LEVEL[n]}</button>`).join("")}</div>
+            <span class="grow"></span>
+            <div class="btn-group">${[["fr", "Français"], ["ar", "العربية"], ["en", "English"]].map(([k, l]) => `<button class="btn sm ${k === sLang ? "on" : ""}" data-lg="${k}">${l}</button>`).join("")}</div>
+          </div>
+          <div class="field"><label>Email subject</label><input class="input" id="t-subj" value="${esc(subj)}" ${sLang === "ar" ? 'dir="rtl"' : ""} /></div>
+          <div class="field"><label>Text</label><textarea class="input" id="t-body" rows="14" style="height:auto;padding:8px 10px;line-height:1.5" ${sLang === "ar" ? 'dir="rtl"' : ""}>${esc(body)}</textarea></div>
+          <div class="hint">Each customer gets the language set on their third-party record. Click a keyword to insert it.</div>
+          <div class="rm-keys">${KEYS.map(([k, l]) => `<button class="badge outline" data-key="${k}" title="${l}">${k}</button>`).join("")}</div>
+          <div><button class="btn primary" id="t-save">${icon("check")} Save the settings</button> <button class="btn" id="t-prev">${icon("eye")} Preview</button></div>
+        </section>`;
+      $("set").querySelectorAll("[data-s]").forEach((i) => (i.onchange = () => { SET[i.dataset.s] = +i.value || SET[i.dataset.s]; drawSend(); }));
+      $("s-pen").onchange = (e) => { SET.penalties = e.target.checked; };
+      $("set").querySelectorAll('[name="s-from"]').forEach((r) => (r.onchange = () => (SET.sender = r.value)));
+      const keep = () => { TEXTS[sLang][sLevel] = [$("t-subj").value, $("t-body").value]; };
+      $("set").querySelectorAll("[data-lv]").forEach((b) => (b.onclick = () => { keep(); sLevel = +b.dataset.lv; drawSet(); }));
+      $("set").querySelectorAll("[data-lg]").forEach((b) => (b.onclick = () => { keep(); sLang = b.dataset.lg; drawSet(); }));
+      $("set").querySelectorAll("[data-key]").forEach((b) => (b.onclick = () => { const t = $("t-body"), p = t.selectionStart; t.value = t.value.slice(0, p) + b.dataset.key + t.value.slice(t.selectionEnd); t.focus(); }));
+      $("t-save").onclick = () => { keep(); toast("Reminder settings saved for " + F.code + "."); };
+      $("t-prev").onclick = () => { keep(); const c = candidates()[0]; if (c) preview({ ...c, level: sLevel }, sLang); };
+    }
+
+    function tabs(all) {
+      const t = $("tabs").querySelectorAll(".tab");
+      t[0].innerHTML = `${icon("send")} To send <span class="count">${all.filter((c) => !c.wait).length}</span>`;
+      t[1].innerHTML = `${icon("history")} History <span class="count">${H.length}</span>`;
+      t[2].innerHTML = `${icon("settings")} Settings`;
+    }
+    wireTabs(document.querySelector(".grid-card"));
+    $("fq").oninput = drawSend;
+    document.querySelectorAll('[name="f-lvl"], #f-wait').forEach((el) => (el.onchange = drawSend));
+    drawSend(); drawHist(); drawSet();
+  </script>
+</body>
+</html>

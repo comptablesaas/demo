@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Folder · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<!-- FOL-01 · new folder and folder form. Spec: product/docs/III. Parametres/8. Liste des dossiers.md (field list, reviewed 2026-12-16).
+     Card design: document tabs, then one card with a compact header, the steps on the left and the form on the right.
+     Fields tagged "to discuss" are open questions; "later" ones are after V1. -->
+<body data-page="folder" data-tabs="folders" data-doctabs>
+  <main id="page" class="page">
+    <div class="doc-card fo-card" id="form-card">
+      <div class="fo-head" id="form-head"></div>
+      <div class="fo-body">
+        <nav class="fo-steps" id="steps" aria-label="Sections of the folder"></nav>
+        <div class="fo-pane" id="pane-wrap">
+          <div id="panes"></div>
+          <div class="fo-foot">
+            <button class="btn" id="back-btn"></button>
+            <span class="grow"></span>
+            <span class="muted" style="font-size:12px">Every change is written to the audit log.</span>
+            <button class="btn" id="next-btn"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const isNew = params.has("new");
+    const f = isNew ? {} : DEMO.currentFolder();
+    if (!isNew) sessionStorage.setItem("demo-folder", f.code);
+    document.body.dataset.tabTitle = isNew ? "New folder" : f.code;
+    mountShell();
+
+    const $ = (id) => document.getElementById(id);
+    const v = (x) => (x == null ? "" : x);
+    const DISC = (why) => `<span class="disc" title="${why}">to discuss</span>`;
+    const LATER = `<span class="later" title="After V1">later</span>`;
+
+    /** One form field. opts: req, cond (text of the "depends" tag), disc (why it is to discuss), later, hint, type, options, span, ro, mono, max, affix, ph. */
+    function field(id, label, value, opts = {}) {
+      const tag = (opts.req ? `<span class="req">*</span>` : opts.cond ? `<span class="cond" title="${opts.cond}">depends</span>` : "")
+        + (opts.disc ? DISC(opts.disc) : "") + (opts.later ? LATER : "");
+      let input;
+      if (opts.options) {
+        input = `<select class="input" id="${id}" ${opts.ro ? "disabled" : ""}>${opts.options.map((o) => {
+          const [val, txt] = Array.isArray(o) ? o : [o, o];
+          return `<option value="${val}" ${val === value ? "selected" : ""}>${txt}</option>`;
+        }).join("")}</select>`;
+      } else if (opts.affix) {
+        input = `<div class="input-affix"><span class="affix">${opts.affix}</span><input class="input" id="${id}" value="${v(value)}" placeholder="${opts.ph || ""}" ${opts.ro ? "readonly" : ""}/></div>`;
+      } else {
+        input = `<input class="input ${opts.mono ? "mono" : ""}" id="${id}" type="${opts.type || "text"}" value="${v(value)}" placeholder="${opts.ph || ""}" ${opts.ro ? "readonly" : ""} ${opts.max ? `maxlength="${opts.max}"` : ""}/>`;
+      }
+      return `<div class="field ${opts.span || ""}" data-field="${id}" ${opts.req ? "data-req" : ""}>
+        <label for="${id}">${label} ${tag}</label>${input}
+        ${opts.hint ? `<div class="hint">${opts.hint}</div>` : ""}<div class="err hidden"></div></div>`;
+    }
+    const opt = (id, title, text, { on = false, later = false, disc = "" } = {}) => `<label class="fo-opt ${later ? "off" : ""}"><input type="checkbox" id="${id}" ${on ? "checked" : ""} ${later ? "disabled" : ""}/>
+      <span><b>${title}${later ? LATER : ""}${disc ? DISC(disc) : ""}</b><span>${text}</span></span></label>`;
+
+    // ---------------------------------------------------------------- header
+    $("form-head").innerHTML = `
+      <span class="sq-av lg">${isNew ? icon("plus") : f.code.replace(/[^A-Z]/g, "").slice(0, 3)}</span>
+      <div style="min-width:0">
+        <h3>${isNew ? "New folder" : f.name}</h3>
+        <div class="sub">${isNew ? "A client company whose accounts the firm keeps. Fill in the required fields; the rest can wait."
+          : `${f.code} · ${f.form} · ICE <span class="mono">${f.ice}</span> · created ${f.created}`}</div>
+      </div>
+      ${isNew ? "" : `<div class="sd-chips" style="margin:0">${f.active ? `<span class="kind std">${icon("check")} Active</span>` : `<span class="sd-chip">Inactive</span>`}
+        ${f.private ? `<span class="sd-chip">${icon("lock", "sm-ico")} Private</span>` : ""}</div>`}
+      <span class="grow"></span>
+      ${isNew ? "" : `<button class="icon-btn" data-demo="Would open this folder's history in the audit log." title="History" aria-label="History">${icon("history")}</button>
+        <button class="icon-btn" id="more-btn" title="More" aria-label="More actions">${icon("more")}</button>`}
+      <a class="btn" href="folders.html">Cancel</a>
+      <button class="btn primary" id="save-btn">${icon("check")} ${isNew ? "Create folder" : "Save changes"}</button>`;
+
+    // ---------------------------------------------------------------- the steps and their fields
+
+    const LEGAL_FORMS = ["SARL", "SARL AU", "SA", "SAS", "SNC", "SCS", "SCA", "SCI", "GIE", "Cooperative", "Association", "Branch"];
+    const NATURAL_FORMS = ["Trader", "Liberal profession", "Auto-entrepreneur"];
+    const type = f.type || "Legal";
+    const CHARTS = [["CGNC", "CGNC · Code général de normalisation comptable"], ["CGNC-SERV", "CGNC · sociétés de services (firm)"], ["CGNC-BTP", "CGNC · bâtiment et travaux publics (firm)"],
+      ["PC-ASSO", "Plan comptable des associations"], ["PC-COOP", "Plan comptable des coopératives"], ["PCI", "Plan comptable immobilier"]];
+
+    const STEPS = [
+      { id: "id", title: "Identification", sub: "Company, identifiers, firm" },
+      { id: "contact", title: "Address & contact", sub: "Office, contact, bank" },
+      { id: "tax", title: "Tax profile", sub: "IS or IR, VAT" },
+      { id: "acc", title: "Accounting setup", sub: "Chart, statements, first year" },
+      { id: "client", title: "Client app", sub: isNew ? "After the folder is created" : "Accesses, what the client sees" },
+    ];
+
+    const panes = {
+      id: `
+        <section class="fo-sec"><h4>Company</h4><p>Who the client is.</p>
+          <div class="grid-4">
+            ${field("code", "Folder code", f.code, { req: true, hint: "Short and unique in the firm, such as ATLAS.", max: 20 })}
+            ${field("name", "Company name (raison sociale)", f.name, { req: true, span: "span-2" })}
+            ${field("trade", "Trade name (enseigne)", "", { hint: "Only if different from the company name." })}
+            <div class="field span-2" data-req><div class="label">Person type <span class="req">*</span></div>
+              <div class="radio-cards">
+                <label class="radio-card"><input type="radio" name="ptype" value="Legal" ${type === "Legal" ? "checked" : ""}/><div><b>Legal person (PM)</b><span>Company, cooperative, association, branch</span></div></label>
+                <label class="radio-card"><input type="radio" name="ptype" value="Natural" ${type === "Natural" ? "checked" : ""}/><div><b>Natural person (PP)</b><span>Trader, liberal profession, auto-entrepreneur</span></div></label>
+              </div></div>
+            ${field("form", "Legal form", f.form, { req: true, options: type === "Legal" ? LEGAL_FORMS : NATURAL_FORMS })}
+            ${field("start", "Start of activity", isNew ? "" : "2019-03-01", { req: true, type: "date", hint: "Sets the minimum-contribution exemption and the first fiscal year." })}
+            ${field("activity", "Main activity", isNew ? "" : "Joinery and wood furniture manufacturing", { span: "span-2", hint: "As on the taxe professionnelle." })}
+            ${field("capital", "Share capital", f.capital, { cond: "Companies", affix: "MAD", ph: "100 000" })}
+            ${field("rep", "Legal representative", isNew ? "" : "Salma Idrissi (gérante)", { hint: "Signs the tax returns and the annual accounts." })}
+          </div></section>
+        <section class="fo-sec"><h4>Identifiers</h4><p>Checked by format; the numbers come from the company's documents.</p>
+          <div class="grid-4">
+            ${field("ice", "ICE", f.ice, { req: true, mono: true, max: 15, hint: "Identifiant commun de l'entreprise: 15 digits." })}
+            ${field("if", "Tax ID (IF)", f.if, { req: true, mono: true, max: 8, hint: "Also the VAT number in Morocco." })}
+            ${field("rc", "RC number", f.rc, { cond: "Commercial companies and traders", mono: true })}
+            ${field("court", "RC court (tribunal)", f.court, { cond: "With an RC number", options: ["", "Casablanca", "Rabat", "Marrakech", "Fès", "Tanger", "Agadir", "Meknès", "Oujda", "Kénitra", "Safi", "Tétouan", "Laâyoune", "Salé", "Errachidia"] })}
+            ${field("tp", "Taxe professionnelle", f.tp, { cond: "Most businesses", mono: true })}
+            <div class="field" style="justify-content:flex-end"><label class="check" style="height:34px"><input type="checkbox" id="employees" ${f.cnss || isNew ? "checked" : ""}/> Has employees</label></div>
+            ${field("cnss", "CNSS affiliation", f.cnss, { cond: "If the company has employees", mono: true })}
+          </div></section>
+        <section class="fo-sec"><h4>In the firm</h4><p>Who follows the folder, and who can open it.</p>
+          <div class="grid-4">
+            ${field("manager", "Person in charge", f.manager || "Karim Tazi", { req: true, options: DEMO.users.filter((u) => u.active).map((u) => `${u.first} ${u.last}`) })}
+            ${field("lang", "Language of documents", "fr", { req: true, options: [["fr", "French"], ["ar", "Arabic"]], disc: "Horus has a main and an alternative language. Do Moroccan clients need printouts in Arabic, or labels in both?", hint: "Printouts and account labels for this client." })}
+            <div class="field span-2"><div class="label">Access</div>
+              <label class="check" style="height:34px"><input type="checkbox" id="private" ${f.private ? "checked" : ""}/> Private folder: only users given a role in it can open it</label></div>
+            ${isNew ? "" : `<div class="field span-2"><div class="label">Status</div>
+              <label class="check" style="height:34px"><span class="switch"><input type="checkbox" ${f.active ? "checked" : ""}><span></span></span> Active · inactive folders are kept, never deleted</label></div>`}
+          </div></section>`,
+
+      contact: `
+        <section class="fo-sec"><h4>Registered office</h4><p>The address on the RC and the tax returns.</p>
+          <div class="grid-4">
+            ${field("addr", "Address", isNew ? "" : "12, rue des Ateliers, Quartier industriel", { req: true, span: "span-2" })}
+            ${field("city", "City", f.city, { req: true })}
+            ${field("zip", "Postcode", isNew ? "" : "20250")}
+            ${field("country", "Country", "MA", { options: [["MA", "Morocco"], ["FR", "France"], ["ES", "Spain"], ["", "Other…"]], hint: "Morocco except for a few branches." })}
+            ${field("taxoffice", "DGI tax office", isNew ? "" : "Direction préfectorale Casablanca – Aïn Sebaâ", { span: "span-3", disc: "Not in Horus. Useful on letters to the DGI; is it worth keeping?" })}
+          </div></section>
+        <section class="fo-sec"><h4>Contact</h4><p>The person the firm deals with day to day.</p>
+          <div class="grid-4">
+            ${field("contactname", "Contact person", f.contact)}
+            ${field("email", "Email", f.email, { type: "email" })}
+            ${field("phone", "Phone", f.phone)}
+            ${field("mobileph", "Mobile", isNew ? "" : "+212 6 61 00 11 22")}
+          </div></section>
+        <section class="fo-sec"><h4>Main bank account</h4><p>More accounts, each with its bank journal, go on the folder's bank accounts page.</p>
+          <div class="grid-4">
+            ${field("rib", "RIB", isNew ? "" : "011 780 0000123456789012 34", { mono: true, span: "span-2", hint: "24 digits: bank, city, account, key. Spaces are ignored." })}
+            ${field("bank", "Bank", "", { ro: true, hint: "Read from the first 3 digits of the RIB." })}
+          </div></section>`,
+
+      tax: `
+        <section class="fo-sec"><h4>Tax on profits</h4><p>Decides which returns the folder needs.</p>
+          <div class="field" data-req><div class="label">Regime <span class="req">*</span></div><div class="radio-cards" id="tax-cards"></div></div>
+          <div class="grid-4" style="margin-top:14px">
+            <div class="field span-2"><div class="label">Minimum contribution (cotisation minimale)</div>
+              <div class="notice ${isNew ? "" : "ok"}">${icon("info")}<span id="cm-text">${isNew ? "Exempt for the first 36 months after the start of activity: worked out from that date." : "Applies: the exemption ended on 01/03/2022, 36 months after the start of activity."}</span></div></div>
+            ${field("israte", "Corporate tax rate", "", { span: "span-2", options: [["", "Legal rate table, by taxable profit"], ["special", "Special rate (specific activities)…"]], disc: "Horus types a rate per folder. Here the rates live in one table; only exceptions (export, industrial zones) would be set per folder.", hint: "Not typed per folder: the rates are in one table, updated with the finance law." })}
+          </div></section>
+        <section class="fo-sec"><h4>VAT</h4><p>In Morocco the VAT number is the IF: no separate VAT ID.</p>
+          <div class="grid-4">
+            ${field("vatstatus", "VAT status", f.vat === "Not subject" ? "none" : "subject", { req: true, options: [["subject", "Subject to VAT"], ["exempt", "Exempt"], ["none", "Not subject"]] })}
+            ${field("vatsince", "Since", isNew ? "" : "2019-03-01", { type: "date", hint: "Date of the last change of status." })}
+            <div class="field span-2 vat-only" data-req><div class="label">Filing <span class="req">*</span></div>
+              <div class="btn-group" id="vatfreq">
+                <button class="btn ${f.vat !== "Quarterly" ? "on" : ""}" data-v="Monthly">Monthly</button>
+                <button class="btn ${f.vat === "Quarterly" ? "on" : ""}" data-v="Quarterly">Quarterly</button>
+              </div>
+              <div class="hint">Monthly from 1,000,000 MAD of turnover; new companies start quarterly. <b>To confirm with the accountant.</b></div></div>
+            <div class="field span-2 vat-only" data-req><div class="label">VAT due on <span class="req">*</span></div>
+              <div class="radio-cards">
+                <label class="radio-card"><input type="radio" name="vatbasis" ${f.vatBasis !== "Invoices" ? "checked" : ""}/><div><b>Receipts (encaissement)</b><span>The default regime</span></div></label>
+                <label class="radio-card"><input type="radio" name="vatbasis" ${f.vatBasis === "Invoices" ? "checked" : ""}/><div><b>Invoices (débits)</b><span>By option</span></div></label>
+              </div></div>
+            <div class="field span-2 vat-only"><div class="label">Deduction prorata</div>
+              <label class="check" style="height:34px"><input type="checkbox" id="prorata"/> Some operations are exempt: apply a prorata</label>
+              <div class="input-affix hidden" id="prorata-box" style="max-width:180px"><span class="affix">%</span><input class="input" value="100"/></div></div>
+          </div></section>`,
+
+      acc: `
+        ${isNew ? `<section class="fo-sec"><div class="notice ok">${icon("layers")}<span><b>Created with the folder:</b> the chart of accounts copied from the standard chart chosen below, the standard journals (purchases, sales, bank, cash, miscellaneous, closing), the VAT codes and the automatic accounts.</span></div></section>` : ""}
+        <section class="fo-sec"><h4>Chart of accounts and statements</h4><p>The standard charts are managed in Settings › Standard charts.</p>
+          <div class="grid-4">
+            ${field("chart", "Standard chart", f.chart || "CGNC", { req: true, span: "span-2", options: CHARTS, ro: !isNew, hint: isNew ? "Copied into the folder; the folder can then add its own accounts." : "Chosen at creation; it can't change." })}
+            ${field("len", "Account length", "8 digits", { ro: true, hint: "Comes from the standard chart." })}
+            ${field("currency", "Base currency", "MAD", { ro: true, hint: "Moroccan dirham." })}
+            <div class="field span-2" data-req><div class="label">Financial statements model <span class="req">*</span></div>
+              <div class="radio-cards">
+                <label class="radio-card"><input type="radio" name="model" ${f.model !== "Simplified" ? "checked" : ""}/><div><b>Normal</b><span>Bilan, CPC, ESG, TF, ETIC</span></div></label>
+                <label class="radio-card"><input type="radio" name="model" ${f.model === "Simplified" ? "checked" : ""}/><div><b>Simplified</b><span>Smaller companies (threshold to confirm)</span></div></label>
+              </div></div>
+            ${field("origin", "Previous software", isNew ? "" : "Sage", { options: ["", "None (new company)", "Sage", "Ciel", "Excel", "Other"], hint: "To plan the import of balances or history." })}
+            ${field("oldcode", "Old code", "", { disc: "Horus has an alternative search key. Useful to match imported files, or not needed?" })}
+          </div></section>
+        <section class="fo-sec"><h4>${isNew ? "First fiscal year" : "Fiscal years"}</h4><p>${isNew ? "May be shorter or longer than 12 months for a new company." : "Managed on the Fiscal years page."}</p>
+          ${isNew ? `<div class="grid-4">${field("fystart", "Start", "", { req: true, type: "date" })}${field("fyend", "End", "", { req: true, type: "date" })}</div>` : `<div class="grid-4">
+            <div class="field"><div class="label">Current year</div><div>2026 · 01/01/2026 – 31/12/2026</div></div>
+            <div class="field"><div class="label">Next closing</div><div>${f.yearEnd}</div></div>
+            <div class="field"><div class="label">Open periods</div><div>November, December</div></div>
+            <div class="field"><a class="btn sm" href="fiscalyears.html" style="align-self:flex-start">${icon("calendar")} Fiscal years</a></div></div>`}
+        </section>
+        <section class="fo-sec"><h4>Options</h4><p>Modules used in this folder.</p>
+          <div class="grid-3">
+            ${opt("o-assets", "Fixed assets", "Register and depreciation", { on: true })}
+            ${opt("o-ana", "Analytical accounting", "Sections on the expense and income lines")}
+            ${opt("o-fx", "Foreign currencies", "Invoices and banks in EUR, USD… (imports, exports)", { on: f.code === "OCEANFISH" || f.code === "NOVATEX" })}
+            ${opt("o-rem", "Payment reminders", "Customer reminders from Management › Treasury", { on: !isNew })}
+            ${opt("o-filing", "Filing of the annual accounts", "Track the deposit at the court registry", { disc: "Horus has this option. Do firms want to track the deposit of the accounts with the RC?" })}
+            ${opt("o-budget", "Budget", "Budget against actual", { later: true })}
+          </div></section>`,
+
+      client: `
+        <section class="fo-sec"><h4>Mobile app access</h4><p>Each access is for this company only. The firm gives the client code, phone number and starting password to the client itself; the product never sends them.</p>
+          ${isNew ? `<div class="notice">${icon("info")}<span>Create the folder first, then give the client access to the mobile app here.</span></div>` : `
+          <div class="grid-card" style="border-radius:12px">
+            <div class="toolbar"><b>Accesses</b><span class="grow"></span><button class="btn primary sm" id="add-access">${icon("plus")} Give access</button></div>
+            <table class="data"><thead><tr><th>Person</th><th>Phone number</th><th>Client code</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
+            <tbody>${(f.mobile ? DEMO.clientAccesses : []).map((a) => `<tr>
+              <td><b>${a.name}</b></td><td class="mono">${a.phone}</td><td class="mono"><b>${a.code}</b></td>
+              <td>${a.status === "Active" ? `<span class="badge ok">Active</span>` : `<span class="badge warn">${a.status}</span>`}</td>
+              <td>${a.last}</td>
+              <td style="text-align:right"><button class="btn ghost sm" data-demo="Would set a new starting password, to change at the next sign-in.">${icon("key")} Reset password</button>
+              <button class="btn ghost sm danger" data-demo="Would revoke the access: the account disappears from the client's phone.">Revoke</button></td></tr>`).join("")
+              || `<tr><td colspan="6" class="empty">No access yet. The client can't send documents from the mobile app.</td></tr>`}</tbody></table>
+          </div>`}
+        </section>
+        <section class="fo-sec"><h4>Documents by email ${LATER}</h4><p>An address of its own for this folder: invoices sent to it arrive in Incoming documents.</p>
+          <div class="grid-4">${field("docmail", "Folder email address", isNew ? "" : `${(f.code || "").toLowerCase()}@docs.fiducompta.ma`, { ro: true, span: "span-2", hint: "Made when the folder is created." })}</div></section>
+        <section class="fo-sec"><h4>What the client sees</h4><p>Settings of the mobile app for this folder.</p>
+          <div class="grid-3">
+            ${opt("c-docs", "Send documents", "Photos and PDFs, and follow their status", { on: true })}
+            ${opt("c-treasury", "Treasury", "Bank balances and open items", { later: true, disc: "Horus lets the firm open the treasury, accounting and tax views per folder. Which ones for V2?" })}
+            ${opt("c-figures", "Accounting and tax", "Monthly results, VAT due, deadlines", { later: true })}
+          </div></section>`,
+    };
+
+    $("panes").innerHTML = STEPS.map((s, i) => `<div class="tab-pane ${i ? "" : "active"}" data-pane="${s.id}">${panes[s.id]}</div>`).join("");
+
+    // ---------------------------------------------------------------- steps: go to one, count what is missing
+    let step = Math.max(0, STEPS.findIndex((s) => s.id === params.get("tab")));
+    const filled = (box) => {
+      const el = box.querySelector("input:not([type=radio]):not([type=checkbox]), select");
+      if (el) return el.value.trim() !== "";
+      return !!box.querySelector("input:checked, .btn.on");
+    };
+    const missing = (id) => [...document.querySelectorAll(`[data-pane="${id}"] [data-req]`)].filter((b) => !b.closest(".hidden") && !filled(b)).length;
+    function drawSteps() {
+      $("steps").innerHTML = STEPS.map((s, i) => {
+        const m = missing(s.id), done = !m && (s.id !== "client");
+        return `<button class="fo-step ${i === step ? "on" : ""} ${done && i !== step ? "done" : ""}" data-step="${i}" aria-current="${i === step ? "step" : "false"}">
+          <span class="num">${done && i !== step ? icon("check") : i + 1}</span>
+          <span><b>${s.title}</b><span class="s ${m ? "miss" : ""}">${m ? `${m} required field${m > 1 ? "s" : ""} left` : s.sub}</span></span></button>`;
+      }).join("") + `<div class="fo-legend"><span><span class="req">*</span> required</span><span><span class="cond">depends</span> required in some cases</span>
+        <span><span class="disc" style="margin:0">to discuss</span> open question</span><span><span class="later" style="margin:0">later</span> after V1</span></div>`;
+      $("steps").querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => go(+b.dataset.step)));
+    }
+    function go(i) {
+      step = i;
+      document.querySelectorAll("[data-pane]").forEach((p) => p.classList.toggle("active", p.dataset.pane === STEPS[i].id));
+      $("back-btn").innerHTML = `${icon("chevron")} Back`;
+      $("back-btn").firstChild && ($("back-btn").querySelector("svg").style.transform = "rotate(180deg)");
+      $("back-btn").disabled = i === 0;
+      const last = i === STEPS.length - 1;
+      $("next-btn").innerHTML = last ? `${icon("check")} ${isNew ? "Create folder" : "Save changes"}` : `Next: ${STEPS[i + 1].title} ${icon("chevron")}`;
+      $("next-btn").className = `btn ${last ? "primary" : ""}`;
+      $("pane-wrap").scrollTop = 0;
+      drawSteps();
+    }
+    $("back-btn").onclick = () => step > 0 && go(step - 1);
+    $("next-btn").onclick = () => (step < STEPS.length - 1 ? go(step + 1) : save());
+    document.addEventListener("input", (e) => e.target.closest("#panes") && drawSteps());
+    document.addEventListener("change", (e) => e.target.closest("#panes") && drawSteps());
+
+    // ---------------------------------------------------------------- behaviour that depends on other fields
+    const TAX = {
+      Legal: [["IS", "Corporate tax (IS)", "Companies and most legal persons"], ["Not subject", "Not subject", "Some associations and cooperatives"]],
+      Natural: [["IR · RNR", "IR · actual net result", "RNR"], ["IR · RNS", "IR · simplified net result", "RNS"], ["IR · CPU", "IR · single professional contribution", "CPU"], ["Auto-entrepreneur", "Auto-entrepreneur", "Turnover-based tax"]],
+    };
+    function drawTax(t) {
+      const current = f.tax || TAX[t][0][0];
+      $("tax-cards").innerHTML = TAX[t].map(([val, b, s]) => `
+        <label class="radio-card"><input type="radio" name="taxr" value="${val}" ${val === current ? "checked" : ""}/><div><b>${b}</b><span>${s}</span></div></label>`).join("");
+    }
+    drawTax(type);
+    document.querySelectorAll('[name="ptype"]').forEach((r) => r.onchange = () => {
+      const t = r.value;
+      $("form").innerHTML = (t === "Legal" ? LEGAL_FORMS : NATURAL_FORMS).map((o) => `<option>${o}</option>`).join("");
+      $("capital").closest(".field").classList.toggle("hidden", t !== "Legal");
+      f.tax = null; drawTax(t);
+    });
+    $("capital").closest(".field").classList.toggle("hidden", type !== "Legal");
+    const syncEmployees = () => $("cnss").closest(".field").classList.toggle("hidden", !$("employees").checked);
+    $("employees").onchange = syncEmployees; syncEmployees();
+    const syncVat = () => document.querySelectorAll(".vat-only").forEach((e) => e.classList.toggle("hidden", $("vatstatus").value !== "subject"));
+    $("vatstatus").onchange = syncVat; syncVat();
+    $("vatfreq").querySelectorAll("[data-v]").forEach((b) => b.onclick = () => { $("vatfreq").querySelectorAll("[data-v]").forEach((x) => x.classList.toggle("on", x === b)); drawSteps(); });
+    $("prorata").onchange = () => $("prorata-box").classList.toggle("hidden", !$("prorata").checked);
+
+    // The bank comes from the RIB's first 3 digits (bank codes: to confirm against Bank Al-Maghrib's list).
+    const BANKS = { "007": "Attijariwafa bank", "011": "Bank of Africa", "013": "BMCI", "021": "Crédit du Maroc", "022": "Société Générale Maroc", "225": "Crédit Agricole du Maroc", "230": "CIH Bank", "350": "Al Barid Bank" };
+    const syncBank = () => {
+      const d = $("rib").value.replace(/\s/g, ""), code = d.slice(0, 3);
+      $("bank").value = d.length < 3 ? "" : BANKS[code] || (code[0] === "1" ? "Banque Populaire" : "Unknown bank code");
+    };
+    $("rib").addEventListener("input", syncBank); syncBank();
+
+    $("more-btn") && ($("more-btn").onclick = (e) => {
+      e.stopPropagation();
+      showMenu(e.currentTarget, `
+        <a class="item" href="thirdparties.html">${icon("users")} Third parties</a>
+        <button class="item" data-demo="Would list the users who can open this folder and their roles.">${icon("shield")} Who can open it</button>
+        <div class="sep"></div>
+        <button class="item" data-demo="Folders are deactivated, never deleted (CNC opinion no. 24).">${icon("lock")} Deactivate folder</button>`, { align: "right", width: 230 });
+    });
+
+    // ---------------------------------------------------------------- give mobile access (DOC-01)
+    $("add-access") && ($("add-access").onclick = () => {
+      const d = showDialog(`
+        <div class="dialog-head"><h2>Give access to the mobile app</h2><button class="icon-btn" data-close>${icon("x")}</button></div>
+        <div class="dialog-body">
+          <div class="grid-2">
+            ${field("a-name", "Person's name", "", { req: true })}
+            ${field("a-phone", "Phone number", "", { req: true, affix: "+212", ph: "6 12 34 56 78" })}
+          </div>
+          <div class="notice">${icon("info")}<span>This access is for <b>${f.name}</b> only. A client with another company gets another access, with its own code.</span></div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="a-go">Create access</button></div>`);
+      d.querySelector("#a-go").onclick = () => {
+        d.querySelector(".dialog-body").innerHTML = `
+          <div class="notice ok">${icon("check")}<span>Access created. Give these three details to the client yourself: in person, on paper or by message from your phone.</span></div>
+          <div class="grid-2">
+            <div class="secret"><div><div class="k">Client code</div><div class="val">ATL-5307</div></div><button class="icon-btn" style="margin-left:auto" title="Copy">${icon("copy")}</button></div>
+            <div class="secret"><div><div class="k">Starting password</div><div class="val">Kasba-7261</div></div><button class="icon-btn" style="margin-left:auto" title="Copy">${icon("copy")}</button></div>
+          </div>
+          <div class="hint">The client signs in with the code, their phone number and this password, then chooses their own password. The password is shown only now.</div>`;
+        d.querySelector(".dialog-foot").innerHTML = `<button class="btn" data-demo="Would print a sheet with the three details for the client.">Print for the client</button><button class="btn primary" id="a-done">Done</button>`;
+        d.querySelector("#a-done").onclick = closeDialog;
+      };
+    });
+
+    // ---------------------------------------------------------------- save: shows the checks a real save would do
+    function save() {
+      document.querySelectorAll(".field .err").forEach((e) => e.classList.add("hidden"));
+      document.querySelectorAll(".input.error").forEach((e) => e.classList.remove("error"));
+      const errors = [];
+      const fail = (id, msg) => {
+        const box = document.querySelector(`[data-field="${id}"]`);
+        if (!box) return;
+        box.querySelector(".input")?.classList.add("error");
+        const e = box.querySelector(".err"); e.textContent = msg; e.classList.remove("hidden");
+        errors.push(box.closest("[data-pane]").dataset.pane);
+      };
+      const val = (id) => ($(id)?.value || "").trim();
+      ["code", "name", "start", "if", "addr", "city"].forEach((id) => !val(id) && fail(id, "Required."));
+      if (!val("ice")) fail("ice", "Required.");
+      else if (!/^[0-9]{15}$/.test(val("ice"))) fail("ice", "An ICE has exactly 15 digits.");
+      if (val("if") && !/^[0-9]{7,8}$/.test(val("if"))) fail("if", "An IF has 7 or 8 digits.");
+      if (val("rib") && !/^[0-9]{24}$/.test(val("rib").replace(/\s/g, ""))) fail("rib", "A RIB has exactly 24 digits.");
+      if (isNew) ["fystart", "fyend"].forEach((id) => !val(id) && fail(id, "Required."));
+      if (errors.length) {
+        go(Math.min(...errors.map((id) => STEPS.findIndex((s) => s.id === id)))); // the first step with an error
+        toast(`${errors.length} field${errors.length > 1 ? "s need" : " needs"} attention.`);
+      } else {
+        toast(isNew ? "Folder created (demo: nothing is saved)." : "Changes saved (demo: nothing is saved).");
+      }
+    }
+    $("save-btn").onclick = save;
+    go(step);
+  </script>
+</body>
+</html>

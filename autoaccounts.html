@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Automatic accounts · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <style>
+    .role { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.2fr); gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--border); align-items: start; }
+    .role:last-child { border-bottom: 0; }
+    .role .n { font-weight: 600; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .role .ds { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .acc-list { display: flex; flex-direction: column; gap: 6px; }
+    .acc-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+    .acc-row .lbl { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acc-row .lbl.err { color: var(--danger); }
+    .role.changed .n::after { content: "changed"; font: 600 10.5px var(--font); padding: 1px 6px; border-radius: 8px; background: var(--warning-bg); color: var(--warning); }
+  </style>
+</head>
+<!-- FOL-05 · spec: product/docs/I. Comptabilite/1. Gestion du dossier/4. Comptes automatiques.md -->
+<body data-page="autoaccounts">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice" style="margin-bottom:16px"><span id="ni"></span><span>These accounts are used when the software writes entry lines by itself: the VAT line of an invoice, the customer line of a sale, bank charges, depreciation, closing. <b>A change only applies to new entries</b>: posted entries keep their accounts.</span></div>
+    <section class="card">
+      <div class="tabs" id="tabs" role="tablist"></div>
+      <div id="roles"></div>
+      <div class="form-foot">
+        <span class="muted" id="changes">No change</span>
+        <span style="flex:1"></span>
+        <button class="btn" id="reset-btn">Reset to firm defaults</button>
+        <button class="btn primary" id="save-btn" disabled>Save changes</button>
+      </div>
+    </section>
+    <datalist id="accounts"></datalist>
+  </main>
+
+  <template id="page-filters" data-title="Filter accounts" data-sub="Applies to every tab">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Role or account number" aria-label="Search roles" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Empty roles only</span><input type="checkbox" role="switch" id="f-empty" /></label>
+      <label class="fp-switch"><span>Changed from the firm defaults only</span><input type="checkbox" role="switch" id="f-changed" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TABS = ACC.autoAccounts;
+    // this folder's values start as a copy of the firm defaults; two are changed to show the marker
+    const values = new Map(TABS.flatMap((t) => t.roles.map(([n, , a]) => [n, [...a]])));
+    const defaults = new Map(TABS.flatMap((t) => t.roles.map(([n, , a]) => [n, [...a]])));
+    values.set("Payment differences", ["65880000"]);
+    values.set("Bank accounts counted as cash", ["51410001", "51410002", "51610000"]);
+    const saved = new Map([...values].map(([k, v]) => [k, [...v]]));
+    let tab = TABS[0].id;
+
+    $("ni").innerHTML = icon("info");
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Folder management › Configuration", title: "Automatic accounts",
+      sub: "which account the software uses for each kind of line",
+      actions: `<button class="btn" data-demo="Would open the chart of accounts to add an account.">${icon("plus")} Add an account to the chart</button>`,
+    });
+    $("accounts").innerHTML = ACC.chart.filter((a) => a.level === 4 && a.active).map((a) => `<option value="${a.number}">${a.label}</option>`).join("");
+
+    const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    const isChanged = (n) => !same(values.get(n), defaults.get(n));
+    const label = (n) => (!n ? "" : ACC.accountLabel(n) || (n.length === 8 ? "Not in the chart yet: it would be added" : ""));
+
+    function visibleRoles(t) {
+      const q = ($("fq").value || "").toLowerCase();
+      return t.roles.filter(([n, ds]) => (!q || `${n} ${ds} ${values.get(n).join(" ")}`.toLowerCase().includes(q))
+        && (!$("f-empty").checked || !values.get(n).some(Boolean)) && (!$("f-changed").checked || isChanged(n)));
+    }
+
+    function drawTabs() {
+      $("tabs").innerHTML = TABS.map((t) => {
+        const n = visibleRoles(t).length, empty = t.roles.filter(([r]) => !values.get(r).some(Boolean)).length;
+        return `<button class="tab ${t.id === tab ? "active" : ""}" role="tab" aria-selected="${t.id === tab}" data-t="${t.id}">${t.label}
+          <span class="count" title="${empty ? empty + " empty" : ""}">${n}${empty ? " · " + empty + " empty" : ""}</span></button>`;
+      }).join("");
+      $("tabs").querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { tab = b.dataset.t; drawTabs(); drawRoles(); }));
+    }
+
+    function drawRoles() {
+      const t = TABS.find((x) => x.id === tab), list = visibleRoles(t);
+      $("roles").innerHTML = list.map(([n, ds, , many]) => `
+        <div class="role ${isChanged(n) ? "changed" : ""}" data-role="${n}">
+          <div><div class="n">${n} ${many ? `<span class="badge outline" title="Several accounts allowed">several</span>` : ""}</div><div class="ds">${ds}</div></div>
+          <div class="acc-list">
+            ${values.get(n).map((a, i) => `<div class="acc-row">
+              <input class="input mono" list="accounts" value="${a}" data-i="${i}" placeholder="Not set" aria-label="${n}, account ${i + 1}" />
+              <span class="lbl ${a && !ACC.accountLabel(a) ? "err" : ""}">${label(a) || (n.includes("Withholding") ? "Leave empty if not used" : "Empty: the line can't be written automatically")}</span>
+              ${many && values.get(n).length > 1 ? `<button class="icon-btn" data-rm="${i}" title="Remove this account" style="width:26px;height:26px">${icon("x")}</button>` : "<span></span>"}
+            </div>`).join("")}
+            ${many ? `<button class="btn ghost sm" data-add style="align-self:flex-start">${icon("plus")} Add an account</button>` : ""}
+            ${isChanged(n) ? `<span class="hint">Firm default: ${defaults.get(n).filter(Boolean).join(", ") || "none"} · <a href="#" data-def>use it</a></span>` : ""}
+          </div>
+        </div>`).join("") || `<div class="empty">No role matches these filters.</div>`;
+      $("roles").querySelectorAll("[data-role]").forEach((el) => {
+        const n = el.dataset.role;
+        el.querySelectorAll("input[data-i]").forEach((inp) => (inp.onchange = () => { values.get(n)[+inp.dataset.i] = inp.value.trim(); refresh(); }));
+        el.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { values.get(n).splice(+b.dataset.rm, 1); refresh(); }));
+        el.querySelector("[data-add]") && (el.querySelector("[data-add]").onclick = () => { values.get(n).push(""); refresh(); });
+        el.querySelector("[data-def]") && (el.querySelector("[data-def]").onclick = (e) => { e.preventDefault(); values.set(n, [...defaults.get(n)]); refresh(); });
+      });
+    }
+
+    function refresh() {
+      const changed = [...values].filter(([k, v]) => !same(v, saved.get(k))).length;
+      $("changes").textContent = changed ? `${changed} unsaved change${changed > 1 ? "s" : ""}` : "No unsaved change";
+      $("save-btn").disabled = !changed;
+      const used = !!$("fq").value + $("f-empty").checked + $("f-changed").checked;
+      const shownN = TABS.reduce((t, x) => t + visibleRoles(x).length, 0), all = TABS.reduce((t, x) => t + x.roles.length, 0);
+      setFilterState({ count: used, shown: `${shownN} of ${all} roles shown`, onClear: () => { $("fq").value = ""; $("f-empty").checked = $("f-changed").checked = false; refresh(); } });
+      drawTabs(); drawRoles();
+    }
+
+    $("save-btn").onclick = () => { values.forEach((v, k) => saved.set(k, [...v])); refresh(); toast("Saved. New entries use these accounts (demo: kept until you reload)."); };
+    $("reset-btn").onclick = () => {
+      showDialog(`<div class="dialog-head"><h2>Reset to the firm defaults?</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body"><p style="margin:0">Every role of this folder goes back to the firm's default account. Posted entries don't change.</p></div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="ok">Reset</button></div>`, "sm")
+        .querySelector("#ok").onclick = () => { defaults.forEach((v, k) => values.set(k, [...v])); closeDialog(); refresh(); };
+    };
+    $("fq").oninput = refresh;
+    ["f-empty", "f-changed"].forEach((id) => ($(id).onchange = refresh));
+    refresh();
+  </script>
+</body>
+</html>

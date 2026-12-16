@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Long-term loans · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/closing-op.js"></script>
+</head>
+<!-- ENT-03 · spec: product/docs/I. Comptabilite/2. Saisies comptables/3. Traitement des emprunts a long terme.md -->
+<body data-page="cl-loans">
+  <main id="page" class="page"></main>
+  <script>
+    mountShell();
+    mountClosingOp({
+      title: "Long-term loans",
+      sub: "the part of each loan due within a year, at the closing date",
+      notice: "<b>To confirm with an accountant:</b> Moroccan practice may only <i>disclose</i> the part due within a year in the ETIC (table of debts by maturity) rather than move it with an entry. Both are offered here until this is settled.",
+      noticeKind: "warn",
+      reverse: true,
+      settings: () => `<div class="grid-2">
+        <div class="field span-2"><span class="label">Treatment</span><div class="fp-chips">
+          <label class="opt"><input type="radio" name="mode" data-p="mode" value="disclose" checked /><span>Disclose in the ETIC only</span></label>
+          <label class="opt"><input type="radio" name="mode" data-p="mode" value="entry" /><span>Reclassify with an entry</span></label></div></div>
+        <div class="field"><label>Loan account</label><input class="input mono" value="14810000" readonly /></div>
+        <div class="field"><label>Short-term account</label><input class="input mono" data-p="short" value="44880000" /><div class="hint">Divers créanciers · to confirm</div></div>
+      </div>`,
+      compute: (year, p) => {
+        const mode = document.querySelector('[name="mode"]:checked').value;
+        const at = new Date(year, 11, 31);
+        const rows = ACC.loans.filter((l) => l.type === "Loan" && new Date(l.start) <= at).map((l) => ({ l, ...ACC.loanPosition(l, at) })).filter((x) => x.remaining > 0.005);
+        const within = rows.reduce((t, x) => t + x.within, 0);
+        return {
+          columns: [{ label: "Loan" }, { label: "Lender" }, { label: "Left to repay", num: true }, { label: "Within a year", num: true }, { label: "After a year", num: true }],
+          rows: rows.map((x) => [`${x.l.key} · ${x.l.label}`, x.l.lender, mad(x.remaining), mad(x.within), mad(x.after)]),
+          total: ["Total", "", mad(rows.reduce((t, x) => t + x.remaining, 0)), mad(within), mad(rows.reduce((t, x) => t + x.after, 0))],
+          note: "Leasing contracts are left out: under the CGNC their rents are expenses and the remaining commitment is disclosed off balance sheet.",
+          entries: mode === "entry" && within ? [["14810000", `Part due in ${year + 1}`, within, 0], [p.short || "44880000", `Long-term loans due within a year`, 0, within, "", true]] : [],
+          noEntries: "Disclosure only: the ETIC table of debts by maturity reads this split from the loan register. Nothing is posted.",
+        };
+      },
+      history: [{ year: 2024, on: "27/03/2025", by: "Nadia Benali", status: "Disclosure only", amount: 108640.02 }],
+    });
+  </script>
+</body>
+</html>

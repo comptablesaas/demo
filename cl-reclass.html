@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Asset / liability reclassification · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/closing-op.js"></script>
+</head>
+<!-- ENT-04 · spec: product/docs/I. Comptabilite/2. Saisies comptables/4. Reclassement actif passif.md -->
+<body data-page="cl-reclass">
+  <main id="page" class="page"></main>
+  <script>
+    mountShell();
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    // balances at the end of a year: 2025 = the opening entry of 2026, 2026 = every validated entry so far
+    const tpBal = (year, key, acc) => LEDGER.lines().filter((l) => l.tp === key && l.account === acc && (year === 2026 || l.entry.journal === "ANV")).reduce((t, l) => t + l.debit - l.credit, 0);
+    mountClosingOp({
+      title: "Asset / liability reclassification",
+      sub: "suppliers in debit and customers in credit, moved to the right side of the balance sheet",
+      notice: "A supplier with a debit balance is a receivable (an advance paid), and a customer with a credit balance is a debt (an advance received). They are moved for the balance sheet and moved back on the first day of the next year.",
+      reverse: true,
+      settings: () => `<div class="grid-2">
+        <div class="field"><label>Suppliers in debit go to</label><input class="input mono" data-p="sd" value="34110000" /><div class="hint">${ACC.accountLabel("34110000")}</div></div>
+        <div class="field"><label>Customers in credit go to</label><input class="input mono" data-p="cc" value="44210000" /><div class="hint">${ACC.accountLabel("44210000")}</div></div>
+        <div class="field"><label>Smallest amount</label><input class="input mono" data-p="min" value="100" /><div class="hint">Smaller balances are left alone.</div></div>
+        <label class="fp-switch" style="align-self:center"><span>One entry line per third party</span><input type="checkbox" role="switch" data-p="per" checked /></label>
+      </div>`,
+      compute: (year, p) => {
+        const min = +p.min || 0, rows = [];
+        ACC.thirdParties.forEach((t) => {
+          const s = tpBal(year, t.key, "44110000"), c = tpBal(year, t.key, "34210000");
+          if (s > min) rows.push({ t, kind: "Supplier in debit", from: "44110000", to: p.sd, amt: s });
+          if (c < -min) rows.push({ t, kind: "Customer in credit", from: "34210000", to: p.cc, amt: -c });
+        });
+        const E = [];
+        rows.forEach((r) => {
+          const sup = r.from === "44110000";
+          if (p.per) E.push([r.to, `${r.kind} · ${r.t.name}`, sup ? r.amt : 0, sup ? 0 : r.amt, r.t.name], [r.from, `${r.kind} · ${r.t.name}`, sup ? 0 : r.amt, sup ? r.amt : 0, r.t.name]);
+        });
+        if (!p.per && rows.length) {
+          const s = rows.filter((r) => r.from === "44110000").reduce((t, r) => t + r.amt, 0), c = rows.filter((r) => r.from === "34210000").reduce((t, r) => t + r.amt, 0);
+          if (s) E.push([p.sd, "Suppliers in debit", s, 0], ["44110000", "Suppliers in debit", 0, s]);
+          if (c) E.push(["34210000", "Customers in credit", c, 0], [p.cc, "Customers in credit", 0, c]);
+        }
+        return {
+          columns: [{ label: "Third party" }, { label: "Situation" }, { label: "From" }, { label: "To" }, { label: "Amount", num: true }],
+          rows: rows.map((r) => [r.t.name, r.kind, `<span class="mono">${r.from}</span>`, `<span class="mono">${r.to}</span>`, mad(r.amt)]),
+          empty: year === 2025 ? "At 31/12/2025 no supplier was in debit and no customer in credit." : "No third party on the wrong side.",
+          entries: E,
+          note: rows.length ? "The same check runs in General diagnostics during the year, without posting anything." : "",
+        };
+      },
+      history: [{ year: 2024, on: "27/03/2025", by: "Nadia Benali", status: "Reversed", amount: 6200, note: "Reversed on 01/01/2025" }],
+    });
+  </script>
+</body>
+</html>

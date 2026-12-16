@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>VAT &amp; tax returns · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- DEC-01 · spec: product/docs/I. Comptabilite/4. Declarations/1. Declarations TVA et fiscales.md -->
+<body data-page="vat">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 320px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a VAT return to open it</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter returns">
+    <section class="fp-sec">
+      <h3>Filing</h3>
+      <div class="fp-chips" id="type-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Status</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-st" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-st" value="open" /><span>Not filed yet</span></label>
+        <label class="opt"><input type="radio" name="f-st" value="Filed" /><span>Filed</span></label>
+      </div>
+      <label class="fp-switch" style="margin-top:8px"><span>Only late returns</span><input type="checkbox" role="switch" id="f-late" /></label>
+    </section>
+    <section class="fp-sec">
+      <h3>Year</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-y" value="2026" checked /><span>2026</span></label>
+        <label class="opt"><input type="radio" name="f-y" value="2025" /><span>2025</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const TODAY = LEDGER.TODAY, r2 = (n) => Math.round(n * 100) / 100;
+    const RATES = [20, 14, 10, 7, 0];
+    const rateOf = (ht, vat) => RATES.reduce((b, r) => (Math.abs(ht * r / 100 - vat) < Math.abs(ht * b / 100 - vat) ? r : b), 20);
+
+    // every sales and purchase document, with its VAT and the date it was paid
+    const DOCS = LEDGER.entries.filter((e) => /^(VTE|ACH)$/.test(e.journal) && e.status === "validated").map((e) => {
+      const tpl = e.lines.find((l) => l.tp), vat = e.lines.filter((l) => /^(3455|4455)/.test(l.account)).reduce((t, l) => t + l.debit + l.credit, 0);
+      const ht = e.lines.filter((l) => !l.tp && !/^(3455|4455)/.test(l.account)).reduce((t, l) => t + l.debit + l.credit, 0);
+      const pay = tpl.letter && LEDGER.lines().find((l) => l.tp === tpl.tp && l.letter === tpl.letter && /^BQ|^CAI/.test(l.entry.journal));
+      return { e, sale: e.journal === "VTE", tp: TP[e.tp], ht: r2(ht), vat: r2(vat), rate: rateOf(ht, vat), paidOn: pay ? pay.on || pay.entry.date : null, payMethod: pay ? (pay.entry.journal === "CAI" ? "Cash" : "Transfer") : "" };
+    });
+
+    /** A month's VAT return. basis: "accrual" (invoice date) or "cash" (payment date). */
+    function vatReturn(m, basis = "accrual") {
+      const inM = (d) => (basis === "cash" ? d.paidOn && d.paidOn.getFullYear() === 2026 && d.paidOn.getMonth() + 1 === m : d.e.period === m);
+      const sales = DOCS.filter((d) => d.sale && inM(d)), buys = DOCS.filter((d) => !d.sale && d.vat && inM(d));
+      const byRate = (ds) => RATES.map((r) => ({ r, base: r2(ds.filter((d) => d.rate === r).reduce((t, d) => t + d.ht, 0)), vat: r2(ds.filter((d) => d.rate === r).reduce((t, d) => t + d.vat, 0)) })).filter((x) => x.base);
+      const due = r2(sales.reduce((t, d) => t + d.vat, 0)), ded = r2(buys.reduce((t, d) => t + d.vat, 0));
+      return { m, sales, buys, out: byRate(sales), inn: byRate(buys), due, ded, net: r2(due - ded) };
+    }
+
+    const MON = (m) => MONTHS[m - 1];
+    const deadline = (m) => new Date(2026, m, 20);   // the 20th of the next month (to confirm)
+    const RET = [];
+    for (let m = 1; m <= 12; m++) {
+      const filed = m <= 10, st = filed ? "Filed" : m === 11 ? "In progress" : "To do";
+      RET.push({ id: `TVA-${m}`, type: "VAT return", y: 2026, period: `${MON(m)} 2026`, m, start: new Date(2026, m - 1, 1), end: new Date(2026, m, 0), due: deadline(m), status: st,
+        filedOn: filed ? new Date(2026, m, 18 - (m % 3)) : null, entry: filed, receipt: filed });
+    }
+    [["IS instalment", "Q1", 3], ["IS instalment", "Q2", 6], ["IS instalment", "Q3", 9], ["IS instalment", "Q4", 12]].forEach(([t, q, mm]) => RET.push({ id: `IS-${q}`, type: t, y: 2026, period: `${q} 2026`, start: new Date(2026, mm - 3, 1), end: new Date(2026, mm, 0), due: new Date(2026, mm, 0), status: mm <= 9 ? "Filed" : "To do", filedOn: mm <= 9 ? new Date(2026, mm - 1, 27) : null, later: true }));
+    RET.push({ id: "DEL-2026", type: "Payment delays (law 69-21)", y: 2026, period: "Q3 2026", start: new Date(2026, 6, 1), end: new Date(2026, 8, 30), due: new Date(2026, 9, 31), status: "Filed", filedOn: new Date(2026, 9, 28), later: true });
+    RET.push({ id: "DEL-Q4", type: "Payment delays (law 69-21)", y: 2026, period: "Q4 2026", start: new Date(2026, 9, 1), end: new Date(2026, 11, 31), due: new Date(2027, 0, 31), status: "To do", later: true });
+    RET.push({ id: "A151", type: "Fees paid (art. 151)", y: 2026, period: "2026", start: new Date(2026, 0, 1), end: new Date(2026, 11, 31), due: new Date(2027, 1, 28), status: "To do", later: true });
+    for (let m = 1; m <= 12; m++) RET.push({ id: `TVA25-${m}`, type: "VAT return", y: 2025, period: `${MON(m)} 2025`, start: new Date(2025, m - 1, 1), end: new Date(2025, m, 0), due: new Date(2025, m, 20), status: "Filed", filedOn: new Date(2025, m, 17), entry: true, receipt: true, old: true });
+    const TYPES = [...new Set(RET.map((r) => r.type))];
+    const late = (r) => r.status !== "Filed" && r.due < TODAY;
+
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Declarations", title: "VAT & tax returns", sub: "monthly VAT returns, with the list of deductions" });
+    $("type-chips").innerHTML = TYPES.map((t) => `<label class="opt"><input type="checkbox" name="f-type" value="${t}" checked /><span>${t}</span></label>`).join("");
+    const nov = vatReturn(11);
+    $("kpis").innerHTML = `
+      <div class="kpi" style="cursor:default"><span class="ico warn">${icon("calendar")}</span><span><span class="v">20/12/2026</span><span class="l" style="display:block">November VAT return due (to confirm)</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("percent")}</span><span><span class="v mono">${mad(nov.net)}</span><span class="l" style="display:block">VAT to pay for November</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico ok">${icon("check")}</span><span><span class="v">10 / 12</span><span class="l" style="display:block">VAT returns filed in 2026</span></span></div>
+      <div class="kpi" style="cursor:default"><span class="ico">${icon("lock")}</span><span><span class="v">Oct 2026</span><span class="l" style="display:block">VAT closed up to</span></span></div>`;
+
+    const dash = `<span class="faint">—</span>`;
+    const ST = { Filed: "ok", "In progress": "warn", "To do": "outline" };
+    const grid = makeGrid($("grid"), {
+      key: (r) => r.id, sort: "start", dir: -1, groupBy: (r) => r.type, groupOrder: TYPES,
+      rowClass: (r) => (r.later ? "inactive" : ""), onOpen: (r) => (r.type === "VAT return" && !r.old ? openReturn(r) : toast(r.old ? "2025 returns are kept read-only with their receipts (demo)." : "Only VAT returns are prepared in the first version. This filing is tracked for its deadline.")),
+      empty: "No return matches these filters.",
+      columns: [
+        { key: "period", label: "Period", sort: (r) => +r.start },
+        { key: "start", label: "From", sort: (r) => +r.start, render: (r) => dmy(r.start) },
+        { key: "end", label: "To", sort: (r) => +r.end, render: (r) => dmy(r.end) },
+        { key: "due", label: "Due", sort: (r) => +r.due, render: (r) => `<span class="${late(r) ? "neg" : ""}">${dmy(r.due)}</span>` },
+        { key: "status", label: "Status", render: (r) => `<span class="badge ${ST[r.status]}">${r.status}</span>${r.later ? ` <span class="badge outline" title="Prepared outside Fiducompta in the first version">tracked only</span>` : ""}` },
+        { key: "filedOn", label: "Filed on", sort: (r) => +(r.filedOn || 0), render: (r) => (r.filedOn ? dmy(r.filedOn) : dash) },
+        { key: "amount", label: "VAT to pay", num: true, sort: (r) => (r.m ? vatReturn(r.m).net : 0), render: (r) => (r.type === "VAT return" && !r.old ? mad(vatReturn(r.m).net) : dash) },
+        { key: "entry", label: "VAT entry", sortable: false, title: "The VAT settlement entry was generated", render: (r) => (r.entry ? icon("check") : "") },
+        { key: "receipt", label: "Receipt", sortable: false, render: (r) => (r.receipt ? `<a href="#" data-demo="Opening the filing receipt (demo).">${icon("clip")}</a>` : "") },
+      ],
+    });
+
+    function draw() {
+      const types = [...document.querySelectorAll('[name="f-type"]:checked')].map((x) => x.value), st = chipValue("f-st"), y = +chipValue("f-y");
+      const rows = RET.filter((r) => r.y === y && types.includes(r.type) && (!st || (st === "open" ? r.status !== "Filed" : r.status === st)) && (!$("f-late").checked || late(r)));
+      const list = grid.render(rows);
+      $("count").textContent = `${list.length} returns · ${y}`;
+      const used = (types.length < TYPES.length) + !!st + $("f-late").checked + (y !== 2026);
+      setFilterState({ count: used, shown: `${list.length} returns`, onClear: () => { document.querySelectorAll('[name="f-type"]').forEach((x) => (x.checked = true)); chipReset("f-st", "f-y"); $("f-late").checked = false; draw(); } });
+    }
+
+    // ---------------------------------------------------------------- one VAT return
+    function openReturn(r) {
+      let basis = "accrual";
+      const d = showDrawer(`
+        <div class="form-head">
+          <span class="folder-badge">${icon("percent")}</span>
+          <div class="ttl"><h2>VAT return · ${r.period}</h2><div class="muted">Monthly regime · due ${dmy(r.due)} · <span class="badge ${ST[r.status]}">${r.status}</span></div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button>
+        </div>
+        <div class="tabs"><button class="tab active" data-tab="ret">Return</button><button class="tab" data-tab="rel">List of deductions</button><button class="tab" data-tab="chk">Checks</button></div>
+        <div class="body">
+          <div style="padding:12px 20px 0"><div class="fp-chips"><label class="opt"><input type="radio" name="basis" value="accrual" checked /><span>Accrual basis (débits)</span></label><label class="opt"><input type="radio" name="basis" value="cash" /><span>Cash basis (encaissement)</span></label></div>
+            <div class="hint">On the cash basis, VAT is due when the customer pays and deductible when the supplier is paid. Which one the folder uses is set in its tax profile. <b>To confirm with an accountant.</b></div></div>
+          <div class="tab-pane active" data-pane="ret"><div class="section" id="v-ret"></div></div>
+          <div class="tab-pane" data-pane="rel"><div class="section" id="v-rel"></div></div>
+          <div class="tab-pane" data-pane="chk"><div class="section" id="v-chk"></div></div>
+        </div>
+        <div class="form-foot">
+          <button class="btn" data-demo="relevé des déductions exported as EDI (XML) for SIMPL-TVA (demo: no file). The DGI's XSD is needed to finish this.">${icon("export")} EDI file</button>
+          <span class="grow"></span>
+          ${r.status === "Filed" ? `<span class="muted" style="font-size:12px">Filed on ${dmy(r.filedOn)} · period locked</span>` : `<button class="btn" data-demo="Saved as in progress (demo).">Save</button><button class="btn primary" id="v-file">${icon("lock")} Mark as filed</button>`}
+        </div>`);
+      wireTabs(d);
+      const paint = () => {
+        const v = vatReturn(r.m, basis), prevCredit = 0;
+        const box = (n, l, a, cls = "") => `<tr class="${cls}"><td class="mono muted">${n}</td><td>${l}</td><td class="num mono">${a == null ? "" : mad(a)}</td></tr>`;
+        d.querySelector("#v-ret").innerHTML = `<table class="data stmt" style="border:1px solid var(--border);border-radius:8px"><thead><tr><th style="width:44px">Box</th><th>Operation</th><th class="num">Amount</th></tr></thead><tbody>
+          <tr class="st-h"><td colspan="3">Operations taxable</td></tr>
+          ${v.out.map((x, i) => box(`1${i}0`, `Sales at ${x.r} % · base excl. VAT ${mad(x.base)}`, x.vat)).join("") || box("100", "No taxable sale", 0)}
+          ${box("190", "Total VAT due", v.due, "st-t")}
+          <tr class="st-h"><td colspan="3">Deductions</td></tr>
+          ${box("200", "VAT on fixed assets", 0)}
+          ${v.inn.map((x, i) => box(`21${i}`, `VAT on expenses at ${x.r} % · base ${mad(x.base)}`, x.vat)).join("")}
+          ${box("250", "VAT credit from the previous period", prevCredit)}
+          ${box("290", "Total deductible", v.ded + prevCredit, "st-t")}
+          ${box("300", v.net >= 0 ? "VAT to pay" : "VAT credit to carry forward", Math.abs(v.net), "st-T")}
+        </tbody></table>
+        ${v.inn.some((x) => x.r === 14 || x.r === 7) ? `<div class="notice warn" style="margin-top:10px">${icon("alert")}<span>Some purchases carry 14 % or 7 %. The 2024 Finance Act merges these rates into 10 % and 20 % by 2026: the 2026 rate list needs confirming.</span></div>` : ""}`;
+        d.querySelector("#v-rel").innerHTML = `<p class="muted" style="margin-top:0">${v.buys.length} invoices. Filed with the return as an EDI file.</p>
+          <div class="table-wrap" style="border:1px solid var(--border);border-radius:8px;max-height:calc(100vh - 360px)"><table class="data"><thead><tr><th>Supplier</th><th>IF</th><th>ICE</th><th>Invoice</th><th>Date</th><th class="num">Excl. VAT</th><th class="num">VAT</th><th class="num">Rate</th><th>Paid by</th><th>Paid on</th></tr></thead>
+          <tbody>${v.buys.map((x) => `<tr><td>${x.tp.name}</td><td class="mono">${x.tp.if || `<span class="badge warn">missing</span>`}</td><td class="mono">${x.tp.ice || `<span class="badge warn">missing</span>`}</td><td>${x.e.ref}</td><td>${dmy(x.e.docDate)}</td><td class="num mono">${mad(x.ht)}</td><td class="num mono">${mad(x.vat)}</td><td class="num">${x.rate} %</td><td>${x.payMethod || `<span class="badge warn">unpaid</span>`}</td><td>${x.paidOn ? dmy(x.paidOn) : ""}</td></tr>`).join("")}</tbody></table></div>`;
+        const issues = [];
+        v.buys.filter((x) => !x.tp.if || !x.tp.ice).forEach((x) => issues.push(["warn", `${x.tp.name}: IF or ICE missing, the deduction can be refused.`]));
+        if (basis === "accrual") { const unpaid = v.buys.filter((x) => !x.paidOn); if (unpaid.length) issues.push(["info", `${unpaid.length} purchases aren't paid yet. On the cash basis they would wait for the payment.`]); }
+        v.buys.filter((x) => x.payMethod === "Cash" && x.ht + x.vat > 5000).forEach((x) => issues.push(["warn", `${x.e.ref}: paid in cash above 5,000 MAD, part of the VAT may not be deductible (to confirm).`]));
+        const drafts = LEDGER.entries.filter((e) => e.status === "draft" && e.period === r.m && /^(VTE|ACH)$/.test(e.journal));
+        if (drafts.length) issues.push(["warn", `${drafts.length} draft invoices in ${MON(r.m)}: validate them first or they are left out.`]);
+        d.querySelector("#v-chk").innerHTML = (issues.length ? issues : [["ok", "Nothing to fix before filing."]]).map(([k, t]) => `<div class="notice ${k === "warn" ? "warn" : k === "ok" ? "ok" : ""}" style="margin-bottom:8px">${icon(k === "warn" ? "alert" : k === "ok" ? "check" : "info")}<span>${t}</span></div>`).join("")
+          + `<a href="diagnostics.html">Run the general diagnostics</a>`;
+      };
+      d.querySelectorAll('[name="basis"]').forEach((x) => (x.onchange = () => { basis = x.value; paint(); }));
+      d.querySelector("#v-file")?.addEventListener("click", () => showDialog(`<div class="dialog-head"><h2>Mark ${r.period} as filed</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body"><p style="margin-top:0">This can't be undone. After it:</p><ul style="line-height:1.7;padding-left:18px;margin:0">
+          <li>entries dated in ${r.period} that change VAT are refused (VAT period locked);</li><li>the VAT settlement entry is generated in journal TVA;</li><li>the filing date and the receipt are kept with the return.</li></ul>
+          <div class="field" style="margin-top:12px"><label>Filed on</label><input class="input mono" value="${dmy(TODAY)}" /></div>
+          <div class="field"><label>Receipt</label><button class="btn sm" data-demo="Attach the SIMPL-TVA receipt (demo).">${icon("clip")} Attach</button></div></div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-demo="Marked as filed (demo: nothing is saved)." data-close>Mark as filed</button></div>`));
+      paint();
+    }
+
+    document.querySelectorAll('[name="f-type"], [name="f-st"], [name="f-y"], #f-late').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

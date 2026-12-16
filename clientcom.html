@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Questions for the client · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- COM-01 · spec: product/docs/II. Gestion/2. Communication client/1. Analyse.md -->
+<body data-page="clientcom">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice" id="later" style="margin-bottom:12px"></div>
+    <div class="grid-card">
+      <div class="tabs" id="tabs" role="tablist"></div>
+      <div class="toolbar" id="bar"></div>
+      <div class="table-wrap" style="max-height:calc(100vh - 330px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span id="foot-hint">Tick lines, then ask the client about them · double-click to see the entry</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter lines">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Third party, document or label" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Old unpaid invoices</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-days" value="60" checked /><span>Over 60 days</span></label>
+        <label class="opt"><input type="radio" name="f-days" value="90" /><span>Over 90 days</span></label>
+        <label class="opt"><input type="radio" name="f-days" value="120" /><span>Over 120 days</span></label>
+      </div>
+      <div class="fp-hint">60 days: the legal payment term when none is agreed (law 69-21).</div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Hide lines already asked about</span><input type="checkbox" role="switch" id="f-asked" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TODAY = LEDGER.TODAY, TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const age = (l) => Math.floor((TODAY - (l.on || l.entry.date)) / 864e5);
+    const Q = GES.questions;
+    // lines already asked about (made-up links to the questions above)
+    const ASKED = new Map();
+    const link = (pred, q) => LEDGER.lines().filter(pred).forEach((l) => ASKED.set(l, q));
+    link((l) => l.tp === "BENNANI-R" && l.entry.journal === "BQ1" && !l.letter, "Q-14");
+    link((l) => l.tp === "OUTILS-EU" && l.entry.journal === "BQ1" && !l.letter, "Q-15");
+    link((l) => l.tp === "PROMO-BOUSK" && l.entry.journal === "VTE" && !l.letter && l.entry.date < new Date(2026, 9, 18), "Q-12");
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Client communication", title: `Questions for the client <span class="later-tag">After V1</span>`, sub: "lines the accountant can't settle alone, asked about in the client's app",
+      actions: `<a class="btn" href="inbox.html">${icon("inbox")} Incoming documents</a>` });
+    $("later").innerHTML = `${icon("info")}<div>Needs messages in the mobile app, planned for its second version: today the app only sends documents. The client answers a question with a comment or a document, and the answer comes back here and to the message button.</div>`;
+
+    const days = () => +chipValue("f-days");
+    const isPay = (l) => /^(BQ|CAI)/.test(l.entry.journal);
+    const TABS = [
+      { id: "susp", label: "Suspense", title: "Lines on suspense accounts", ico: "alert", type: "Request for information",
+        rows: () => LEDGER.lines().filter((l) => /^(3497|4497|4718)/.test(l.account)), empty: "Nothing on a suspense account (3497, 4497): every line has its real account." },
+      { id: "cpay", label: "Customer payments", ico: "bank", type: "Unmatched payment",
+        rows: () => LEDGER.lines().filter((l) => l.account === "34210000" && isPay(l) && !l.letter), empty: "Every customer payment is matched to an invoice." },
+      { id: "spay", label: "Supplier payments", ico: "bank", type: "Missing invoice",
+        rows: () => LEDGER.lines().filter((l) => l.account === "44110000" && isPay(l) && !l.letter), empty: "Every supplier payment is matched to an invoice." },
+      { id: "cinv", label: "Customer invoices", ico: "calendar", type: "Old unpaid invoice", aged: true,
+        rows: () => LEDGER.lines().filter((l) => l.account === "34210000" && !isPay(l) && !l.letter && l.debit && age(l) > days()), empty: "No customer invoice unpaid for that long." },
+      { id: "sinv", label: "Supplier invoices", ico: "calendar", type: "Request for information", aged: true,
+        rows: () => LEDGER.lines().filter((l) => l.account === "44110000" && !isPay(l) && !l.letter && l.credit && age(l) > days()), empty: "No supplier invoice unpaid for that long." },
+      { id: "sent", label: "Questions", ico: "message" },
+    ];
+    let tab = "cpay";
+    const sel = new Set();
+
+    function drawTabs() {
+      $("tabs").innerHTML = TABS.map((t) => `<button class="tab ${t.id === tab ? "active" : ""}" data-t="${t.id}" role="tab">${icon(t.ico)} ${t.label}${t.aged ? ` +${days()} d` : ""}
+        <span class="count" title="${t.rows ? "Lines" : "Waiting for the client"}">${t.rows ? t.rows().length : Q.filter((q) => q.status === "Waiting").length}</span></button>`).join("");
+      $("tabs").querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { tab = b.dataset.t; sel.clear(); draw(); }));
+    }
+
+    const lineGrid = makeGrid($("grid"), {
+      key: (l) => `${l.entry.id}-${l.i}`, sort: "date", groupBy: (l) => (l.tp ? TP[l.tp].name : ACC.accountLabel(l.account)),
+      onOpen: (l) => openEntry(l.entry), totals: true,
+      columns: [
+        { key: "pick", label: "", sortable: false, w: "34px", render: (l) => `<input type="checkbox" data-pick="${l.entry.id}-${l.i}" ${sel.has(`${l.entry.id}-${l.i}`) ? "checked" : ""} aria-label="Select" />` },
+        { key: "date", label: "Date", sort: (l) => +(l.on || l.entry.date), render: (l) => dmy(l.on || l.entry.date) },
+        { key: "j", label: "Journal", cls: "mono", sort: (l) => l.entry.journal, render: (l) => l.entry.journal },
+        { key: "ref", label: "Document", sort: (l) => l.entry.ref, render: (l) => esc(l.entry.ref) },
+        { key: "label", label: "Label", sort: (l) => l.label, render: (l) => esc(l.label) },
+        { key: "age", label: "Age", num: true, sort: age, render: (l) => `${age(l)} d` },
+        { key: "debit", label: "Debit", num: true, render: (l) => (l.debit ? mad(l.debit) : ""), total: (rs) => mad(rs.reduce((t, l) => t + l.debit, 0)) },
+        { key: "credit", label: "Credit", num: true, render: (l) => (l.credit ? mad(l.credit) : ""), total: (rs) => mad(rs.reduce((t, l) => t + l.credit, 0)) },
+        { key: "q", label: "Question", sortable: false, render: (l) => { const q = Q.find((x) => x.id === ASKED.get(l)); return q ? `<span class="badge ${q.status === "Answered" ? "ok" : q.status === "Waiting" ? "warn" : ""}">${q.id} · ${q.status}</span>` : ""; } },
+      ],
+    });
+
+    const qGrid = makeGrid($("grid"), {
+      key: (q) => q.id, sort: "date", dir: -1, onOpen: (q) => openQuestion(q),
+      columns: [
+        { key: "id", label: "No.", cls: "mono", render: (q) => q.id },
+        { key: "date", label: "Sent", sort: (q) => +q.date, render: (q) => `${dmy(q.date)} ${q.date.toTimeString().slice(0, 5)}` },
+        { key: "type", label: "Type", render: (q) => q.type },
+        { key: "subject", label: "Question", render: (q) => esc(q.subject) },
+        { key: "lines", label: "Lines", num: true, render: (q) => q.lines },
+        { key: "by", label: "Asked by", render: (q) => q.by },
+        { key: "status", label: "Status", sort: (q) => q.status, render: (q) => `<span class="badge ${q.status === "Answered" ? "ok" : q.status === "Waiting" ? "warn" : ""}">${q.status}</span>` },
+      ],
+    });
+
+    function draw() {
+      drawTabs();
+      const t = TABS.find((x) => x.id === tab), q = $("fq").value.trim().toLowerCase();
+      if (!t.rows) {
+        $("bar").innerHTML = `<span class="muted">Double-click a question to see the answer</span>`;
+        const shown = qGrid.render(Q.filter((x) => !q || `${x.subject} ${x.type} ${x.answer}`.toLowerCase().includes(q)));
+        $("count").textContent = `${shown.length} questions · ${Q.filter((x) => x.status === "Waiting").length} waiting for the client`;
+        $("foot-hint").textContent = "Answers arrive from the client's mobile app";
+      } else {
+        const rows = t.rows().filter((l) => (!$("f-asked").checked || !ASKED.has(l)) && (!q || `${l.tp ? TP[l.tp].name : ""} ${l.entry.ref} ${l.label}`.toLowerCase().includes(q)));
+        if (!rows.length) {
+          $("grid").innerHTML = `<tbody><tr><td class="empty"><span class="badge ok">${icon("check")} Nothing to ask</span><br><br>${t.empty}</td></tr></tbody>`;
+        } else lineGrid.render(rows);
+        $("grid").querySelectorAll("[data-pick]").forEach((c) => (c.onchange = () => { c.checked ? sel.add(c.dataset.pick) : sel.delete(c.dataset.pick); bar(t); }));
+        bar(t);
+        $("count").textContent = `${rows.length} line${rows.length === 1 ? "" : "s"}${t.aged ? ` older than ${days()} days` : ""}`;
+        $("foot-hint").textContent = "Tick lines, then ask the client about them · double-click to see the entry";
+      }
+      const used = !!q + (days() !== 60) + $("f-asked").checked;
+      setFilterState({ count: used, shown: $("count").textContent, onClear: () => { $("fq").value = ""; chipReset("f-days"); $("f-asked").checked = false; draw(); } });
+    }
+
+    function picked() { return LEDGER.lines().filter((l) => sel.has(`${l.entry.id}-${l.i}`)); }
+    function bar(t) {
+      const ls = picked(), tot = ls.reduce((s, l) => s + l.debit - l.credit, 0);
+      $("bar").innerHTML = `<span class="muted">${ls.length ? `${ls.length} selected · ${mad(Math.abs(tot))} ${tot >= 0 ? "D" : "C"}` : "Tick the lines to ask about"}</span><span class="grow"></span>
+        <button class="btn primary" id="ask" ${ls.length ? "" : "disabled"}>${icon("message")} Ask the client…</button>`;
+      $("ask").onclick = () => ask(t, ls);
+    }
+
+    const TEXT = {
+      "Unmatched payment": (ls) => `Bonjour,\n\nNous voyons ${ls.length > 1 ? "ces encaissements" : "cet encaissement"} sur votre compte bancaire sans facture correspondante :\n${ls.map((l) => `• ${dmy(l.on || l.entry.date)} · ${mad(l.credit || l.debit)} MAD · ${l.tp ? TP[l.tp].name : l.label}`).join("\n")}\n\nÀ quoi correspond-il ? S'il s'agit d'un acompte, merci de nous l'indiquer.`,
+      "Missing invoice": (ls) => `Bonjour,\n\nNous n'avons pas la facture de ${ls.length > 1 ? "ces paiements" : "ce paiement"} :\n${ls.map((l) => `• ${dmy(l.on || l.entry.date)} · ${mad(l.debit || l.credit)} MAD · ${l.tp ? TP[l.tp].name : l.label}`).join("\n")}\n\nPouvez-vous nous l'envoyer depuis l'application ?`,
+      "Old unpaid invoice": (ls) => `Bonjour,\n\n${ls.length > 1 ? "Ces factures restent impayées" : "Cette facture reste impayée"} depuis plus de ${days()} jours :\n${ls.map((l) => `• ${l.entry.ref} du ${dmy(l.entry.date)} · ${mad(l.debit || l.credit)} MAD · ${TP[l.tp]?.name || ""}`).join("\n")}\n\nA-t-elle été réglée, ou y a-t-il un litige ?`,
+      "Request for information": (ls) => `Bonjour,\n\nPouvez-vous nous préciser à quoi correspondent ces opérations ?\n${ls.map((l) => `• ${dmy(l.on || l.entry.date)} · ${esc(l.label)} · ${mad(l.debit || l.credit)} MAD`).join("\n")}`,
+    };
+    function ask(t, ls) {
+      const f = DEMO.currentFolder();
+      const o = showDialog(`
+        <div class="dialog-head"><h2>Ask ${esc(f.contact)} · ${f.code}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <div class="field"><label>Message type</label><div class="fp-chips">${Object.keys(TEXT).map((k) => `<label class="opt"><input type="radio" name="qt" value="${k}" ${k === t.type ? "checked" : ""} /><span>${k}</span></label>`).join("")}</div>
+            <div class="hint">Message types and their wording are set in Settings › Message types.</div></div>
+          <div class="field"><label for="q-msg">Message</label><textarea class="input" id="q-msg" rows="9" style="height:auto;padding:8px 10px">${TEXT[t.type](ls)}</textarea></div>
+          <label class="fp-switch"><span>Ask for a document in the answer</span><input type="checkbox" role="switch" id="q-doc" ${t.type === "Missing invoice" ? "checked" : ""} /></label>
+          <div class="hint">The question stays linked to the ${ls.length} line${ls.length > 1 ? "s" : ""}. A document sent in reply goes to the incoming documents.</div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="q-ok">${icon("send")} Send to the app</button></div>`);
+      o.querySelectorAll('[name="qt"]').forEach((r) => (r.onchange = () => (o.querySelector("#q-msg").value = TEXT[r.value](ls))));
+      o.querySelector("#q-ok").onclick = () => {
+        const id = `Q-${16 + Q.length - 3}`, type = chipValue("qt");
+        Q.unshift({ id, date: new Date(2026, 11, 16, 11, 5), type, subject: `${ls.length} line${ls.length > 1 ? "s" : ""}: ${ls[0].tp ? TP[ls[0].tp].name : ls[0].label}`, lines: ls.length, status: "Waiting", answer: "", by: `${DEMO.me.first} ${DEMO.me.last}`, text: o.querySelector("#q-msg").value });
+        ls.forEach((l) => ASKED.set(l, id)); sel.clear(); closeDialog();
+        toast(`${id} sent to ${f.contact} in the mobile app.`); draw();
+      };
+    }
+
+    function openQuestion(q) {
+      const f = DEMO.currentFolder();
+      showDrawer(`
+        <div class="form-head"><span class="folder-badge">${icon("message")}</span><div class="ttl"><h2>${q.id} · ${q.type}</h2><div class="muted">${esc(q.subject)}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button></div>
+        <div class="body"><div class="section" style="display:flex;flex-direction:column;gap:14px">
+          <div><div class="muted" style="font-size:12px">${q.by} · ${dmy(q.date)} ${q.date.toTimeString().slice(0, 5)}</div><div class="msgp-bubble" style="white-space:pre-wrap">${esc(q.text || q.subject)}</div></div>
+          ${q.answer ? `<div style="align-self:flex-end;max-width:85%"><div class="muted" style="font-size:12px;text-align:right">${esc(f.contact)} · in the app</div><div class="msgp-bubble cc-answer">${esc(q.answer)}</div></div>`
+            : `<div class="notice warn">${icon("calendar")}<div>Waiting for ${esc(f.contact)}. A reminder goes out in the app after 7 days without an answer.</div></div>`}
+        </div></div>
+        <div class="form-foot"><button class="btn" data-demo="Not in the demo.">${icon("send")} Write again</button><span class="grow"></span>
+          ${q.status !== "Closed" ? `<button class="btn primary" id="q-close">${icon("check")} Close the question</button>` : `<span class="badge">Closed</span>`}</div>`);
+      const c = $("q-close"); if (c) c.onclick = () => { q.status = "Closed"; closeDialog(); toast(`${q.id} closed.`); draw(); };
+    }
+
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-days"], #f-asked').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

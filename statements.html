@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Balance sheet &amp; income statement · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- CON-05 · spec: product/docs/I. Comptabilite/3. Consultations comptables/5. Bilan et compte de resultat.md -->
+<body data-page="statements">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice" style="margin-bottom:14px" id="prov"></div>
+    <div class="grid-card">
+      <div class="tabs" id="tabs">
+        <button class="tab active" data-st="actif">Bilan · actif</button>
+        <button class="tab" data-st="passif">Bilan · passif</button>
+        <button class="tab" data-st="cpc">CPC</button>
+        <button class="tab" data-st="esg">ESG</button>
+        <button class="tab" data-st="later" title="Planned after the first version">TF · ETIC <span class="badge outline">later</span></button>
+      </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 300px)"><table class="data stmt" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span id="check"></span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Statement settings">
+    <section class="fp-sec">
+      <h3>Model</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-model" value="normal" checked /><span>Normal</span></label>
+        <label class="opt"><input type="radio" name="f-model" value="simple" /><span>Simplified</span></label>
+      </div>
+      <div class="fp-hint">The simplified model is for smaller companies (threshold to confirm). It leaves out empty lines.</div>
+    </section>
+    <section class="fp-sec">
+      <h3>Up to</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-to" value="12" checked /><span>Dec 2026</span></label>
+        <label class="opt"><input type="radio" name="f-to" value="9" /><span>Sep 2026</span></label>
+        <label class="opt"><input type="radio" name="f-to" value="6" /><span>Jun 2026</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Compare with 2025</span><input type="checkbox" role="switch" id="f-n1" checked /></label>
+      <label class="fp-switch"><span>Account detail</span><input type="checkbox" role="switch" id="f-detail" /></label>
+      <label class="fp-switch"><span>Draft entries</span><input type="checkbox" role="switch" id="f-drafts" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Consultations › General accounts", title: "Balance sheet & income statement", sub: "états de synthèse, CGNC model",
+      actions: `<button class="btn" id="print-btn">${icon("doc")} Print</button><button class="btn" data-demo="The EDI file of the liasse fiscale for SIMPL-IS is planned after the first version.">${icon("send")} Liasse fiscale</button>` });
+    let tab = "actif";
+    $("prov").innerHTML = `${icon("info")}<span><b>Provisional:</b> the 2026 figures have no closing entries yet (depreciation, stock variation, corporate tax). 2025 comes from the closed year.</span>`;
+
+    function data() {
+      const to = +chipValue("f-to"), drafts = $("f-drafts").checked;
+      const b = balancesTo(to, { drafts }), b1 = balances2025();
+      const cpc = computeStatement(STATEMENTS.cpc, b), cpc1 = computeStatement(STATEMENTS.cpc, {}, { n1: CPC_2025 });
+      return { to, b, b1, cpc, cpc1, result: cpc.get("CR13").net, result1: cpc1.get("CR13").net };
+    }
+
+    const amt = (v) => (v == null ? "" : Math.abs(v) < 0.005 ? `<span class="faint">—</span>` : `<span class="${v < 0 ? "neg" : ""}">${mad(v)}</span>`);
+    function draw() {
+      const d = data(), n1 = $("f-n1").checked, simple = chipValue("f-model") === "simple", detail = $("f-detail").checked;
+      if (tab === "later") {
+        $("grid").innerHTML = `<tbody><tr><td class="empty" style="padding:40px">The Tableau de Financement and the ETIC tables are planned after the first version.<br>The fixed asset tables of the ETIC already come from <a href="assets.html">the register</a>, and the debts by maturity from <a href="loans.html">the loan list</a>.</td></tr></tbody>`;
+        $("count").textContent = ""; $("check").innerHTML = ""; return;
+      }
+      const lines = STATEMENTS[tab];
+      const cur = tab === "cpc" ? d.cpc : computeStatement(lines, d.b, { result: d.result });
+      const prev = tab === "cpc" ? d.cpc1 : tab === "esg" ? null : computeStatement(lines, d.b1, { result: 0 });
+      const accRows = (refs, code) => !detail || !refs || /^(A|P)T|^CR|^ER|^CT/.test(code) ? "" : Object.entries(d.b).filter(([a, v]) => Math.abs(v) > 0.005 && refs.some((r) => /^\d/.test(r.replace("-", "")) && a.startsWith(r.replace("-", ""))))
+        .map(([a, v]) => `<tr class="acc-row"><td><span class="mono">${a}</span> ${ACC.accountLabel(a)}</td>${tab === "actif" ? `<td class="num mono">${mad(Math.abs(v))}</td><td></td><td></td>` : `<td class="num mono">${mad(Math.abs(v))}</td>`}${n1 && tab !== "esg" ? "<td></td>" : ""}${tab === "cpc" && n1 ? "<td></td>" : ""}</tr>`).join("");
+      const cols = tab === "actif" ? ["Brut", "Amortissements et provisions", "Net 2026", ...(n1 ? ["Net 2025"] : [])]
+        : tab === "passif" ? ["2026", ...(n1 ? ["2025"] : [])]
+        : tab === "cpc" ? ["2026", ...(n1 ? ["2025", "Variation"] : [])] : ["2026"];
+      let body = "";
+      lines.forEach(([code, label, refs, kind]) => {
+        const v = cur.get(code), p = prev?.get(code);
+        if (kind === "h") { body += `<tr class="st-h"><td colspan="${cols.length + 1}">${label}</td></tr>`; return; }
+        if (simple && !kind && Math.abs(v?.net || 0) < 0.005 && Math.abs(p?.net || 0) < 0.005) return;
+        const cls = kind === "T" ? "st-T" : kind === "t" ? "st-t" : "";
+        let cells;
+        if (tab === "actif") cells = `<td class="num mono">${amt(v.gross)}</td><td class="num mono">${amt(v.minus)}</td><td class="num mono">${amt(v.net)}</td>${n1 ? `<td class="num mono">${amt(p?.net)}</td>` : ""}`;
+        else if (tab === "cpc") cells = `<td class="num mono">${amt(v.net)}</td>${n1 ? `<td class="num mono">${amt(p?.net)}</td><td class="num mono">${p && Math.abs(p.net) > 0.005 ? `${((v.net - p.net) / Math.abs(p.net) * 100).toFixed(1).replace(".", ",")} %` : ""}</td>` : ""}`;
+        else cells = `<td class="num mono">${amt(v.net)}</td>${n1 && prev ? `<td class="num mono">${amt(p?.net)}</td>` : ""}`;
+        body += `<tr class="${cls}"><td>${label}</td>${cells}</tr>` + accRows(refs, code);
+      });
+      $("grid").innerHTML = `<thead><tr><th>${tab === "actif" ? "Actif" : tab === "passif" ? "Passif" : tab === "cpc" ? "Compte de produits et charges (hors taxes)" : "État des soldes de gestion"}</th>${cols.map((c) => `<th class="num">${c}</th>`).join("")}</tr></thead><tbody>${body}</tbody>`;
+      const A = computeStatement(STATEMENTS.actif, d.b).get("AT").net, P = computeStatement(STATEMENTS.passif, d.b, { result: d.result }).get("PT").net;
+      $("check").innerHTML = Math.abs(A - P) < 0.01 ? `<span class="badge ok">${icon("check")} Assets = liabilities: ${mad(A)}</span>` : `<span class="badge warn">${icon("alert")} Difference ${mad(A - P)}</span>`;
+      $("count").textContent = `Net result to ${MONTHS[d.to - 1]} 2026: ${mad(d.result)} MAD${n1 ? ` · 2025: ${mad(d.result1)} MAD` : ""}`;
+      const used = simple + (d.to !== 12) + !n1 + detail + $("f-drafts").checked;
+      setFilterState({ count: used, shown: `${tab.toUpperCase()} to ${MONTHS[d.to - 1]} 2026`, onClear: () => { chipReset("f-model", "f-to"); $("f-n1").checked = true; $("f-detail").checked = $("f-drafts").checked = false; draw(); } });
+    }
+
+    $("print-btn").onclick = () => {
+      const t = $("grid").cloneNode(true);
+      t.querySelectorAll("td.num, th.num").forEach((c) => c.classList.add("r"));
+      printPreview({ actif: "Bilan (actif)", passif: "Bilan (passif)", cpc: "Compte de produits et charges", esg: "État des soldes de gestion" }[tab] || "Statements", `Fiscal year 2026 · to ${MONTHS[data().to - 1]} 2026 · provisional`, t.outerHTML.replace('class="data stmt"', ""));
+    };
+    document.querySelectorAll("[data-st]").forEach((b) => (b.onclick = () => { tab = b.dataset.st; document.querySelectorAll("[data-st]").forEach((x) => x.classList.toggle("active", x === b)); draw(); }));
+    document.querySelectorAll('[name="f-model"], [name="f-to"], #f-n1, #f-detail, #f-drafts').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

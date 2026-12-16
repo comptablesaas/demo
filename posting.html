@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Posting · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- ENT-01 · spec: product/docs/I. Comptabilite/2. Saisies comptables/1. Pieces comptables.md (the posting forms) -->
+<body data-page="posting">
+  <main id="page" class="page posting-page">
+    <div id="head"></div>
+    <div class="posting" id="posting">
+      <aside class="card pst-list" aria-label="Documents of this journal">
+        <div class="pst-list-head"><b id="list-title"></b><span class="muted" id="list-n"></span></div>
+        <div class="pst-items" id="items"></div>
+      </aside>
+      <section class="card pst-form" id="form" aria-label="Document"></section>
+      <aside class="card pst-doc" id="doc" aria-label="Scanned document"></aside>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter documents">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Reference, third party or amount" aria-label="Search documents" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Period</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-per" value="open" checked /><span>Open periods</span></label>
+        <label class="opt"><input type="radio" name="f-per" value="all" /><span>Whole year</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Status</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-st" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-st" value="draft" /><span>Drafts</span></label>
+        <label class="opt"><input type="radio" name="f-st" value="validated" /><span>Validated</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const qs = new URLSearchParams(location.search);
+    const J = ACC.journals.find((j) => j.code === (qs.get("j") || "ACH")) || ACC.journals[0];
+    const KIND = { Purchases: "invoice", Sales: "invoice", Bank: "bank", Cash: "bank" }[J.type] || "free";
+    const SALE = J.type === "Sales";
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    const POST = ACC.chart.filter((a) => a.level === 4 && a.active);
+    const VAT_RATES = [20, 14, 10, 7, 0];
+    const OPEN_PERIODS = [11, 12];
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    const fmtIn = (n) => (n ? n.toFixed(2) : "");
+    const num = (v) => +String(v).replace(/\s/g, "").replace(",", ".") || 0;
+    const parseD = (s) => { const [d, m, y] = s.split("/").map(Number); return new Date(y, m - 1, d); };
+    const showDoc = () => innerWidth >= 1500 || sessionStorage.getItem("demo-doc-pane") === "1";
+
+    // ---------------------------------------------------------------- header
+    $("head").innerHTML = `<div class="page-head" style="margin-bottom:12px">
+      <div style="min-width:0">
+        <div class="breadcrumb"><a href="documents.html">Accounting documents</a> › ${J.type}</div>
+        <h1><span class="folder-chip" style="font-size:13px;vertical-align:4px">${J.code}</span> ${J.name}</h1>
+      </div>
+      <div class="actions">
+        <select class="input" id="jsel" aria-label="Journal" style="width:auto">${ACC.journals.filter((j) => !j.dormant).map((j) => `<option value="${j.code}" ${j === J ? "selected" : ""}>${j.code} · ${j.name}</option>`).join("")}</select>
+        <button class="btn" id="doc-btn" title="Show or hide the scanned document">${icon("doc")} Document</button>
+        <button class="btn primary" id="new-btn" title="New document (Ctrl+N)">${icon("plus")} New</button>
+      </div></div>`;
+    $("jsel").onchange = (e) => (location.href = `posting.html?j=${e.target.value}`);
+    $("doc-btn").onclick = () => { const on = !$("posting").classList.contains("with-doc"); sessionStorage.setItem("demo-doc-pane", on ? "1" : "0"); $("posting").classList.toggle("with-doc", on); };
+    $("posting").classList.toggle("with-doc", sessionStorage.getItem("demo-doc-pane") ? sessionStorage.getItem("demo-doc-pane") === "1" : innerWidth >= 1500);
+
+    // ---------------------------------------------------------------- the journal's documents
+    const entries = LEDGER.entries.filter((e) => e.journal === J.code);
+    const amountOf = (e) => (KIND === "invoice" ? e.lines.find((l) => l.tp)?.[SALE ? "debit" : "credit"] || 0
+      : KIND === "bank" ? e.lines.filter((l) => l.account === J.account).reduce((t, l) => t + l.debit - l.credit, 0)
+      : e.lines.reduce((t, l) => t + l.debit, 0));
+    let current = null;
+
+    function drawList() {
+      const q = ($("fq").value || "").toLowerCase(), per = chipValue("f-per"), st = chipValue("f-st");
+      const rows = entries.filter((e) => (per === "all" || OPEN_PERIODS.includes(e.period)) && (!st || e.status === st)
+        && (!q || `${e.ref} ${TP[e.tp]?.name || ""} ${e.label} ${amountOf(e).toFixed(2)}`.toLowerCase().includes(q))).reverse();
+      $("list-title").textContent = per === "all" ? "2026" : "November – December";
+      $("list-n").textContent = `${rows.length} document${rows.length === 1 ? "" : "s"}`;
+      $("items").innerHTML = rows.map((e) => `<button class="pst-item ${current === e ? "on" : ""} ${e.status}" data-id="${e.id}">
+          <span class="l1"><span class="mono">${e.num || "Draft"}</span><span class="mono amt">${mad(amountOf(e))}</span></span>
+          <span class="l2">${TP[e.tp]?.name || e.label}</span>
+          <span class="l3">${dmy(e.date)} · ${esc(e.ref)}</span>
+        </button>`).join("") || `<div class="empty-sm">No document matches.</div>`;
+      $("items").querySelectorAll("[data-id]").forEach((b) => (b.onclick = () => open(entries.find((e) => e.id === +b.dataset.id))));
+      const used = !!q + (per !== "open") + !!st;
+      setFilterState({ count: used, shown: `${rows.length} documents shown`, onClear: () => { $("fq").value = ""; chipReset("f-per", "f-st"); drawList(); } });
+    }
+
+    // ---------------------------------------------------------------- a document as the form edits it
+    function toDoc(e) {
+      if (!e) {
+        const d = new Date(2026, 11, 16);
+        if (KIND === "invoice") return { isNew: true, status: "draft", ref: "", docDate: "", date: dmy(d), tp: "", due: "", pay: "Transfer", payDate: "", lines: [{ account: "", label: "", ht: 0, rate: 20 }] };
+        if (KIND === "bank") return { isNew: true, status: "draft", ref: "", date: dmy(d), closing: "", lines: [] };
+        return { isNew: true, status: "draft", ref: "", date: dmy(d), label: "", lines: [{ account: "", tp: "", label: "", debit: 0, credit: 0 }, { account: "", tp: "", label: "", debit: 0, credit: 0 }] };
+      }
+      const base = { entry: e, isNew: false, status: e.status, num: e.num, ref: e.ref, date: dmy(e.date), docDate: dmy(e.docDate), author: e.author };
+      if (KIND === "invoice") {
+        const tpl = e.lines.find((l) => l.tp), vat = e.lines.filter((l) => /^(3455|4455)/.test(l.account)), rest = e.lines.filter((l) => !l.tp && !/^(3455|4455)/.test(l.account));
+        const vatTot = vat.reduce((t, l) => t + l.debit + l.credit, 0), htTot = rest.reduce((t, l) => t + l.debit + l.credit, 0);
+        const rate = VAT_RATES.reduce((b, r) => (Math.abs(htTot * r / 100 - vatTot) < Math.abs(htTot * b / 100 - vatTot) ? r : b), 20);
+        const pay = LEDGER.lines().find((l) => l.tp === e.tp && l.letter && l.letter === tpl.letter && l.entry !== e);
+        return { ...base, tp: e.tp, due: tpl.due ? dmy(tpl.due) : "", pay: "Transfer", payDate: pay ? dmy(pay.on || pay.entry.date) : "",
+          lines: rest.map((l) => ({ account: l.account, label: l.label, ht: l.debit + l.credit, rate })) };
+      }
+      if (KIND === "bank") {
+        const prev = LEDGER.lines({ drafts: true }).filter((l) => l.account === J.account && l.entry.date < e.date).reduce((t, l) => t + l.debit - l.credit, 0);
+        const lines = e.lines.filter((l) => l.account !== J.account).map((l) => ({ on: l.on ? dmy(l.on) : dmy(e.date), label: l.label, account: l.account, tp: l.tp, amount: r2(l.credit - l.debit), letter: l.letter, src: l }));
+        return { ...base, opening: r2(prev), closing: r2(prev + lines.reduce((t, l) => t + l.amount, 0)), lines };
+      }
+      return { ...base, label: e.label, lines: e.lines.map((l) => ({ account: l.account, tp: l.tp, label: l.label, debit: l.debit, credit: l.credit })) };
+    }
+
+    /** The journal lines a document produces (what is really posted). */
+    function entryLines(d) {
+      if (KIND === "invoice") {
+        const out = [], t = TP[d.tp];
+        let ttc = 0;
+        const byRate = {};
+        d.lines.forEach((l) => { if (!l.ht) return; out.push([l.account, l.label, SALE ? 0 : l.ht, SALE ? l.ht : 0]); byRate[l.rate] = (byRate[l.rate] || 0) + l.ht; ttc += l.ht; });
+        Object.entries(byRate).forEach(([r, base]) => { const v = r2(base * r / 100); if (!v) return; ttc += v; out.push([SALE ? "44550000" : "34552000", `TVA ${r} %`, SALE ? 0 : v, SALE ? v : 0]); });
+        out.unshift([SALE ? "34210000" : "44110000", t ? t.name : "", SALE ? r2(ttc) : 0, SALE ? 0 : r2(ttc), d.tp]);
+        return out;
+      }
+      if (KIND === "bank") {
+        const out = d.lines.map((l) => [l.account, l.label, l.amount < 0 ? -l.amount : 0, l.amount > 0 ? l.amount : 0, l.tp]);
+        const net = d.lines.reduce((t, l) => t + l.amount, 0);
+        out.push([J.account, "Statement total", net > 0 ? r2(net) : 0, net < 0 ? r2(-net) : 0]);
+        return out;
+      }
+      return d.lines.map((l) => [l.account, l.label, l.debit, l.credit, l.tp]);
+    }
+
+    // ---------------------------------------------------------------- the form
+    let D = null;
+    const locked = () => D.status === "validated";
+    const acctField = (v, i, k = "account") => `<input class="cell mono" data-i="${i}" data-k="${k}" value="${esc(v)}" list="accounts" placeholder="Account" ${locked() ? "readonly" : ""} />`;
+    const tpOptions = (kind) => ACC.thirdParties.filter((t) => t.active && (!kind || t.types.includes(kind))).map((t) => `<option value="${t.key}">${t.name}</option>`).join("");
+
+    function open(e) {
+      current = e; D = toDoc(e); drawList(); drawForm(); drawDoc();
+      const box = $("items"), el = box.querySelector(".pst-item.on");
+      if (el && (el.offsetTop < box.scrollTop || el.offsetTop + el.offsetHeight > box.scrollTop + box.clientHeight)) box.scrollTop = el.offsetTop - 8;
+    }
+
+    function drawForm() {
+      const lk = locked();
+      const status = D.isNew ? `<span class="badge">New</span>` : lk ? `<span class="badge ok">${icon("check")} Validated · ${D.num}</span>` : `<span class="badge warn">Draft</span>`;
+      let body = "";
+      if (KIND === "invoice") {
+        const t = TP[D.tp];
+        body = `
+          <div class="pst-grid">
+            <div class="field span-2"><label for="f-tp">${SALE ? "Customer" : "Supplier"} <span class="req">*</span></label>
+              <input class="input" id="f-tp" list="tps" value="${esc(t ? t.name : D.tp)}" placeholder="Name, key or ICE" ${lk ? "readonly" : ""} />
+              <datalist id="tps">${tpOptions(SALE ? "C" : "S")}</datalist>
+              <div class="hint" id="tp-hint">${t ? `${t.key} · ICE ${t.ice || "<b style='color:var(--warning)'>missing</b>"} · IF ${t.if || "—"} · pays at ${t.term} days` : "Type to search, or press F4 to create one"}</div></div>
+            <div class="field"><label for="f-ref">${SALE ? "Invoice number" : "Supplier's invoice number"} <span class="req">*</span></label><input class="input mono" id="f-ref" value="${esc(D.ref)}" ${lk ? "readonly" : ""} /></div>
+            <div class="field"><label for="f-ddate">Invoice date <span class="req">*</span></label><input class="input mono" id="f-ddate" value="${D.docDate || ""}" placeholder="dd/mm/yyyy" ${lk ? "readonly" : ""} /></div>
+            <div class="field"><label for="f-date">Entry date</label><input class="input mono" id="f-date" value="${D.date}" ${lk ? "readonly" : ""} /><div class="hint">Decides the period: Nov or Dec 2026.</div></div>
+            <div class="field"><label for="f-due">Due date</label><input class="input mono" id="f-due" value="${D.due}" ${lk ? "readonly" : ""} /><div class="hint" id="due-hint"></div></div>
+            ${SALE ? "" : `<div class="field"><label for="f-pay">Payment method</label><select class="input" id="f-pay" ${lk ? "disabled" : ""}>${["Transfer", "Cheque", "Bill of exchange", "Cash", "Card"].map((p) => `<option ${p === D.pay ? "selected" : ""}>${p}</option>`).join("")}</select></div>
+            <div class="field"><label>Payment date</label><input class="input mono" value="${D.payDate}" readonly placeholder="Set when it's paid" /><div class="hint">Needed for the list of deductions (VAT return).</div></div>`}
+          </div>
+          <div class="pst-lines">
+            <table class="data edit"><thead><tr><th style="width:120px">Account</th><th>Description</th><th class="num" style="width:120px">Excl. VAT</th><th style="width:84px">VAT</th><th class="num" style="width:100px">VAT amount</th><th class="num" style="width:120px">Incl. VAT</th><th style="width:32px"></th></tr></thead>
+            <tbody>${D.lines.map((l, i) => `<tr>
+              <td>${acctField(l.account, i)}<div class="cell-sub">${ACC.accountLabel(l.account)}</div></td>
+              <td><input class="cell" data-i="${i}" data-k="label" value="${esc(l.label)}" ${lk ? "readonly" : ""} /></td>
+              <td><input class="cell num mono" data-i="${i}" data-k="ht" value="${fmtIn(l.ht)}" inputmode="decimal" ${lk ? "readonly" : ""} /></td>
+              <td><select class="cell" data-i="${i}" data-k="rate" ${lk ? "disabled" : ""}>${VAT_RATES.map((r) => `<option value="${r}" ${r === +l.rate ? "selected" : ""}>${r} %</option>`).join("")}</select></td>
+              <td class="num mono">${mad(r2(l.ht * l.rate / 100))}</td>
+              <td class="num mono">${mad(r2(l.ht * (1 + l.rate / 100)))}</td>
+              <td>${lk || D.lines.length < 2 ? "" : `<button class="icon-btn sm" data-del="${i}" title="Remove line">${icon("x")}</button>`}</td></tr>`).join("")}</tbody>
+            <tfoot><tr><td colspan="2">${lk ? "" : `<button class="btn sm" id="add-line">${icon("plus")} Line</button>`}</td>
+              <td class="num mono">${mad(D.lines.reduce((t, l) => t + l.ht, 0))}</td><td></td>
+              <td class="num mono">${mad(D.lines.reduce((t, l) => t + r2(l.ht * l.rate / 100), 0))}</td>
+              <td class="num mono"><b>${mad(D.lines.reduce((t, l) => t + r2(l.ht * (1 + l.rate / 100)), 0))}</b></td><td></td></tr></tfoot></table>
+          </div>`;
+      } else if (KIND === "bank") {
+        const net = D.lines.reduce((t, l) => t + l.amount, 0), closing = num(D.closing), diff = r2((D.opening || 0) + net - closing);
+        body = `
+          <div class="pst-grid">
+            <div class="field"><label>Statement</label><input class="input mono" id="f-ref" value="${esc(D.ref)}" placeholder="RL 12/2026" ${lk ? "readonly" : ""} /></div>
+            <div class="field"><label>Date</label><input class="input mono" id="f-date" value="${D.date}" ${lk ? "readonly" : ""} /></div>
+            <div class="field"><label>Opening balance</label><input class="input mono num" value="${mad(D.opening || 0)}" readonly /><div class="hint">The previous statement's closing balance.</div></div>
+            <div class="field"><label for="f-close">Closing balance <span class="req">*</span></label><input class="input mono num" id="f-close" value="${D.closing === "" ? "" : fmtIn(closing)}" ${lk ? "readonly" : ""} /><div class="hint">As printed on the statement.</div></div>
+          </div>
+          <div class="pst-lines">
+            <table class="data edit"><thead><tr><th style="width:108px">Date</th><th style="min-width:200px">Description</th><th style="width:180px">Counterpart</th><th class="num" style="width:110px">In</th><th class="num" style="width:110px">Out</th><th style="width:90px">Matching</th><th style="width:32px"></th></tr></thead>
+            <tbody>${D.lines.map((l, i) => `<tr>
+              <td><input class="cell mono" data-i="${i}" data-k="on" value="${l.on}" ${lk ? "readonly" : ""} /></td>
+              <td><input class="cell" data-i="${i}" data-k="label" value="${esc(l.label)}" ${lk ? "readonly" : ""} /></td>
+              <td>${l.tp ? `<span class="tp-pill" title="${l.account}">${TP[l.tp].name}</span>` : `${acctField(l.account, i)}<div class="cell-sub">${ACC.accountLabel(l.account)}</div>`}</td>
+              <td><input class="cell num mono" data-i="${i}" data-k="in" value="${l.amount > 0 ? fmtIn(l.amount) : ""}" ${lk ? "readonly" : ""} /></td>
+              <td><input class="cell num mono" data-i="${i}" data-k="out" value="${l.amount < 0 ? fmtIn(-l.amount) : ""}" ${lk ? "readonly" : ""} /></td>
+              <td>${l.tp ? (l.letter ? `<span class="badge ok" title="Matched with invoices">${l.letter}</span>` : lk ? "" : `<button class="btn sm" data-match="${i}">Match…</button>`) : ""}</td>
+              <td>${lk ? "" : `<button class="icon-btn sm" data-del="${i}" title="Remove line">${icon("x")}</button>`}</td></tr>`).join("")}</tbody>
+            <tfoot><tr><td colspan="3">${lk ? "" : `<button class="btn sm" id="add-line">${icon("plus")} Line</button> <button class="btn sm" data-demo="Importing a statement file (PDF, Excel or MT940) is planned.">${icon("export")} Import a statement</button>`}</td>
+              <td class="num mono">${mad(D.lines.filter((l) => l.amount > 0).reduce((t, l) => t + l.amount, 0))}</td>
+              <td class="num mono">${mad(-D.lines.filter((l) => l.amount < 0).reduce((t, l) => t + l.amount, 0))}</td><td colspan="2"></td></tr></tfoot></table>
+          </div>
+          <div class="pst-check ${Math.abs(diff) < 0.005 ? "ok" : "bad"}">${icon(Math.abs(diff) < 0.005 ? "check" : "alert")}
+            <span>Opening ${mad(D.opening || 0)} + movements ${mad(net)} = <b>${mad((D.opening || 0) + net)}</b> · statement ${D.closing === "" ? "—" : mad(closing)}
+            ${Math.abs(diff) < 0.005 ? " · they agree" : ` · <b>difference ${mad(diff)}</b>`}</span></div>
+          ${J.type === "Cash" ? `<div class="hint" style="margin-top:6px">The cash balance can never go below zero: a line that would make it negative is refused.</div>` : ""}`;
+      } else {
+        const td = D.lines.reduce((t, l) => t + (+l.debit || 0), 0), tc = D.lines.reduce((t, l) => t + (+l.credit || 0), 0);
+        body = `
+          <div class="pst-grid">
+            <div class="field"><label>Reference <span class="req">*</span></label><input class="input mono" id="f-ref" value="${esc(D.ref)}" ${lk ? "readonly" : ""} /></div>
+            <div class="field"><label>Date</label><input class="input mono" id="f-date" value="${D.date}" ${lk ? "readonly" : ""} /></div>
+            <div class="field span-2"><label>Description</label><input class="input" id="f-label" value="${esc(D.label)}" ${lk ? "readonly" : ""} /></div>
+          </div>
+          <div class="pst-lines">
+            <table class="data edit"><thead><tr><th style="width:120px">Account</th><th style="width:170px">Third party</th><th>Description</th><th class="num" style="width:120px">Debit</th><th class="num" style="width:120px">Credit</th><th style="width:32px"></th></tr></thead>
+            <tbody>${D.lines.map((l, i) => `<tr>
+              <td>${acctField(l.account, i)}<div class="cell-sub">${ACC.accountLabel(l.account)}</div></td>
+              <td><input class="cell" data-i="${i}" data-k="tp" value="${esc(l.tp)}" list="tps-all" placeholder="${ACC.chart.find((a) => a.number === l.account)?.tp ? "Required" : ""}" ${lk ? "readonly" : ""} /></td>
+              <td><input class="cell" data-i="${i}" data-k="label" value="${esc(l.label)}" ${lk ? "readonly" : ""} /></td>
+              <td><input class="cell num mono" data-i="${i}" data-k="debit" value="${fmtIn(+l.debit)}" ${lk ? "readonly" : ""} /></td>
+              <td><input class="cell num mono" data-i="${i}" data-k="credit" value="${fmtIn(+l.credit)}" ${lk ? "readonly" : ""} /></td>
+              <td>${lk || D.lines.length < 3 ? "" : `<button class="icon-btn sm" data-del="${i}" title="Remove line">${icon("x")}</button>`}</td></tr>`).join("")}</tbody>
+            <tfoot><tr><td colspan="3">${lk ? "" : `<button class="btn sm" id="add-line">${icon("plus")} Line</button>`}</td><td class="num mono">${mad(td)}</td><td class="num mono">${mad(tc)}</td><td></td></tr></tfoot></table>
+            <datalist id="tps-all">${tpOptions("")}</datalist>
+          </div>
+          <div class="pst-check ${Math.abs(td - tc) < 0.005 ? "ok" : "bad"}">${icon(Math.abs(td - tc) < 0.005 ? "check" : "alert")}<span>${Math.abs(td - tc) < 0.005 ? "Debit equals credit." : `Not balanced: difference <b>${mad(r2(td - tc))}</b>. It can't be saved until debit equals credit.`}</span></div>`;
+      }
+
+      const el = entryLines(D), td = el.reduce((t, l) => t + (l[2] || 0), 0), tc = el.reduce((t, l) => t + (l[3] || 0), 0);
+      $("form").innerHTML = `
+        <div class="pst-form-head">
+          <h2>${D.isNew ? `New ${KIND === "invoice" ? (SALE ? "sales invoice" : "purchase invoice") : KIND === "bank" ? (J.type === "Cash" ? "cash sheet" : "bank statement") : "entry"}` : esc(D.ref)}</h2>${status}
+          <span class="grow"></span>
+          ${D.isNew ? "" : `<span class="muted" style="font-size:12px">${lk ? `Validated by ${D.author}` : `Started by ${D.author}`}</span>`}
+        </div>
+        <div class="pst-form-body">
+          ${lk ? `<div class="notice" style="margin-bottom:12px">${icon("lock")}<span>Validated entries can't change (CNC opinion no. 24). To correct one, post a reversal and a new document.</span></div>` : ""}
+          ${body}
+          <details class="pst-entry" ${KIND === "free" ? "" : "open"}><summary>Journal entry <span class="muted">· ${el.length} lines · debit ${mad(td)} · credit ${mad(tc)}</span></summary>
+            <table class="data"><thead><tr><th>Account</th><th>Label</th><th>Third party</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead>
+            <tbody>${el.map((l) => `<tr><td class="mono">${l[0] || "—"}</td><td>${esc(l[1])}</td><td>${l[4] ? TP[l[4]]?.name || l[4] : ""}</td><td class="num mono">${l[2] ? mad(l[2]) : ""}</td><td class="num mono">${l[3] ? mad(l[3]) : ""}</td></tr>`).join("")}</tbody></table>
+          </details>
+        </div>
+        <div class="pst-form-foot">
+          <span class="keys"><span><kbd>Enter</kbd> next field</span><span><kbd>Ctrl D</kbd> copy from line above</span><span><kbd>Ctrl S</kbd> save draft</span><span><kbd>Ctrl Enter</kbd> validate</span></span>
+          <span class="grow"></span>
+          ${lk ? `<button class="btn" data-demo="A reversal of ${D.num} is prepared in the open period (demo).">${icon("refresh")} Reverse</button><button class="btn" data-demo="Opening the general ledger (demo).">${icon("ledger")} Ledger</button>`
+            : `${D.isNew ? "" : `<button class="btn danger" data-demo="Draft deleted (demo). Drafts have no number, so nothing is lost in the sequence.">${icon("trash")}</button>`}
+               <button class="btn" id="save-btn">Save draft</button><button class="btn primary" id="val-btn">${icon("check")} Validate</button>`}
+        </div>
+        <datalist id="accounts">${POST.map((a) => `<option value="${a.number}">${a.label}</option>`).join("")}</datalist>`;
+      wireForm();
+    }
+
+    function wireForm() {
+      const f = $("form");
+      f.querySelectorAll(".cell[data-k]").forEach((inp) => inp.addEventListener("change", () => {
+        const l = D.lines[+inp.dataset.i], k = inp.dataset.k, v = inp.value;
+        if (KIND === "invoice") { if (k === "ht") l.ht = num(v); else if (k === "rate") l.rate = +v; else l[k] = v; }
+        else if (KIND === "bank") { if (k === "in") l.amount = num(v); else if (k === "out") l.amount = -num(v); else l[k] = v; }
+        else { if (k === "debit" || k === "credit") { l[k] = num(v); if (l[k]) l[k === "debit" ? "credit" : "debit"] = 0; } else l[k] = v; }
+        redraw(inp);
+      }));
+      const tp = f.querySelector("#f-tp");
+      if (tp) tp.addEventListener("change", () => {
+        const t = TP[tp.value] || ACC.thirdParties.find((x) => x.name === tp.value);
+        if (!t) return;
+        D.tp = t.key;
+        if (t.defAccount && !D.lines[0].account) { D.lines[0].account = t.defAccount; D.lines[0].label = ACC.accountLabel(t.defAccount); }
+        if (D.docDate) D.due = dmy(new Date(parseD(D.docDate).getTime() + t.term * 864e5));
+        redraw(tp);
+      });
+      [["f-ref", "ref"], ["f-ddate", "docDate"], ["f-date", "date"], ["f-due", "due"], ["f-label", "label"], ["f-close", "closing"]].forEach(([id, k]) => {
+        const el = f.querySelector("#" + id); if (!el) return;
+        el.addEventListener("change", () => {
+          D[k] = el.value;
+          if (k === "docDate" && TP[D.tp] && /^\d\d\/\d\d\/\d{4}$/.test(el.value)) D.due = dmy(new Date(parseD(el.value).getTime() + TP[D.tp].term * 864e5));
+          redraw(el);
+        });
+      });
+      const dh = f.querySelector("#due-hint");
+      if (dh && D.due && D.docDate) {
+        const days = Math.round((parseD(D.due) - parseD(D.docDate)) / 864e5);
+        dh.innerHTML = days > 120 ? `<span style="color:var(--danger)">${days} days: above the legal maximum of 120 (law 69-21).</span>` : `${days} days after the invoice date.`;
+      }
+      f.querySelector("#add-line")?.addEventListener("click", () => {
+        D.lines.push(KIND === "invoice" ? { account: D.lines[D.lines.length - 1]?.account || "", label: "", ht: 0, rate: 20 } : KIND === "bank" ? { on: D.date, label: "", account: "", tp: "", amount: 0 } : { account: "", tp: "", label: D.label || "", debit: 0, credit: 0 });
+        drawForm(); f.querySelector(`tbody tr:last-child .cell`)?.focus();
+      });
+      f.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { D.lines.splice(+b.dataset.del, 1); drawForm(); }));
+      f.querySelectorAll("[data-match]").forEach((b) => (b.onclick = () => matchDialog(D.lines[+b.dataset.match])));
+      f.querySelector("#save-btn")?.addEventListener("click", () => toast("Draft saved (demo). It gets its number when it's validated."));
+      f.querySelector("#val-btn")?.addEventListener("click", validate);
+    }
+
+    function redraw(focusEl) {
+      const sel = focusEl && (focusEl.id ? "#" + focusEl.id : `.cell[data-i="${focusEl.dataset.i}"][data-k="${focusEl.dataset.k}"]`);
+      drawForm(); drawDoc();
+      // keep the cursor moving forward after a change
+      const all = [...$("form").querySelectorAll("input:not([readonly]), select:not([disabled])")];
+      const at = all.findIndex((x) => x.matches(sel));
+      if (at >= 0 && document.activeElement === document.body) all[at + 1]?.focus();
+    }
+
+    function validate() {
+      const el = entryLines(D), td = el.reduce((t, l) => t + (l[2] || 0), 0), tc = el.reduce((t, l) => t + (l[3] || 0), 0);
+      const problems = [];
+      if (KIND === "invoice" && !D.tp) problems.push(`Choose the ${SALE ? "customer" : "supplier"}.`);
+      if (!D.ref) problems.push("The document reference is needed (CNC opinion no. 24, 2.4 a).");
+      if (KIND === "invoice" && !D.docDate) problems.push("The invoice date is needed.");
+      if (el.some((l) => !l[0])) problems.push("Every line needs an account.");
+      if (Math.abs(td - tc) > 0.005) problems.push("Debit and credit differ.");
+      if (KIND === "bank" && Math.abs((D.opening || 0) + D.lines.reduce((t, l) => t + l.amount, 0) - num(D.closing)) > 0.005) problems.push("The balance doesn't agree with the statement.");
+      const d = parseD(D.date);
+      if (!OPEN_PERIODS.includes(d.getMonth() + 1) || d.getFullYear() !== 2026) problems.push(`${D.date} is in a closed period. Open periods: November and December 2026.`);
+      if (problems.length) return showDialog(`<div class="dialog-head"><h2>Can't validate yet</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body"><ul style="margin:0;padding-left:18px;line-height:1.7">${problems.map((p) => `<li>${p}</li>`).join("")}</ul></div>
+        <div class="dialog-foot"><button class="btn primary" data-close>Back to the form</button></div>`);
+      const next = J.format.replace("YY", "26").replace("MM", String(d.getMonth() + 1).padStart(2, "0")).replace(/n+/, (m) => String(entries.filter((e) => e.status === "validated" && e.period === d.getMonth() + 1).length + 1).padStart(m.length, "0"));
+      toast(`Validated as ${next} (demo: nothing is saved). The server numbers entries in one transaction, so there are no gaps.`);
+    }
+
+    function matchDialog(line) {
+      const opn = LEDGER.open(line.tp).filter((l) => l.entry !== D.entry);
+      const want = Math.abs(line.amount);
+      const d = showDialog(`
+        <div class="dialog-head"><h2>Match a payment · ${TP[line.tp].name}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <p class="muted" style="margin-top:0">Payment of <b class="mono">${mad(want)}</b> on ${line.on}. Tick the invoices it pays.</p>
+          <div class="table-wrap" style="border:1px solid var(--border);border-radius:8px;max-height:300px"><table class="data">
+            <thead><tr><th></th><th>Document</th><th>Date</th><th>Due</th><th class="num">Amount</th></tr></thead>
+            <tbody>${opn.map((l, i) => `<tr><td><input type="checkbox" data-amt="${l.debit + l.credit}" ${i === 0 && Math.abs(l.debit + l.credit - want) < 0.01 ? "checked" : ""} /></td><td>${esc(l.entry.ref)}</td><td>${dmy(l.entry.date)}</td><td>${l.due ? dmy(l.due) : ""}</td><td class="num mono">${mad(l.debit + l.credit)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No open invoice for this third party.</td></tr>`}</tbody>
+          </table></div>
+          <div class="pst-check" id="m-check" style="margin-top:10px"></div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="m-ok">Match</button></div>`);
+      const upd = () => {
+        const s = [...d.querySelectorAll("input:checked")].reduce((t, c) => t + +c.dataset.amt, 0), diff = r2(want - s);
+        const el = d.querySelector("#m-check"); el.className = `pst-check ${Math.abs(diff) < 0.005 ? "ok" : "bad"}`;
+        el.innerHTML = `${icon(Math.abs(diff) < 0.005 ? "check" : "alert")}<span>Ticked ${mad(s)} · ${Math.abs(diff) < 0.005 ? "matches the payment exactly" : `difference ${mad(diff)}: a partial payment stays open`}</span>`;
+      };
+      d.querySelectorAll("input").forEach((c) => (c.onchange = upd)); upd();
+      d.querySelector("#m-ok").onclick = () => { line.letter = "AZ"; closeDialog(); drawForm(); toast("Matched (demo)."); };
+    }
+
+    // ---------------------------------------------------------------- the scanned document beside the form
+    function drawDoc() {
+      const t = TP[D.tp], ff = DEMO.currentFolder();
+      let paper = "";
+      if (KIND === "invoice" && (t || D.lines.some((l) => l.ht))) {
+        const from = SALE ? { name: ff.name, city: "Casablanca", ice: "002233445000067" } : t || { name: "…" };
+        const to = SALE ? t || { name: "…" } : { name: ff.name, ice: "002233445000067" };
+        const ht = D.lines.reduce((s, l) => s + l.ht, 0), vat = D.lines.reduce((s, l) => s + r2(l.ht * l.rate / 100), 0);
+        paper = `<div class="paper">
+          <div class="p-from"><b>${esc(from.name)}</b><br>${esc(from.city || "")}${from.ice ? `<br>ICE ${from.ice}` : ""}</div>
+          <div class="p-title">FACTURE<br><span>N° ${esc(D.ref || "…")} · ${D.docDate || "…"}</span></div>
+          <div class="p-to">Client : <b>${esc(to.name)}</b>${to.ice ? `<br>ICE ${to.ice}` : ""}</div>
+          <table><thead><tr><th>Désignation</th><th>Montant HT</th></tr></thead><tbody>${D.lines.map((l) => `<tr><td>${esc(l.label || "")}</td><td>${mad(l.ht)}</td></tr>`).join("")}</tbody></table>
+          <div class="p-tot"><span>Total HT</span><span>${mad(ht)}</span><span>TVA</span><span>${mad(vat)}</span><b>Total TTC</b><b>${mad(ht + vat)}</b></div>
+          <div class="p-foot">Paiement à ${t ? t.term : "…"} jours · RIB ${t?.rib ? ribFmt(t.rib) : "…"}</div>
+        </div>`;
+      } else if (KIND === "bank" && D.lines.length) {
+        paper = `<div class="paper">
+          <div class="p-from"><b>Banque Exemple</b><br>Agence Casablanca Maârif</div>
+          <div class="p-title">RELEVÉ DE COMPTE<br><span>${esc(D.ref)} · ${ff.name} · ${J.rib ? ribFmt(J.rib) : ""}</span></div>
+          <table><thead><tr><th>Date</th><th>Opération</th><th>Débit</th><th>Crédit</th></tr></thead><tbody>
+            <tr><td></td><td><i>Solde initial</i></td><td></td><td>${mad(D.opening || 0)}</td></tr>
+            ${D.lines.map((l) => `<tr><td>${l.on.slice(0, 5)}</td><td>${esc(l.label)}</td><td>${l.amount < 0 ? mad(-l.amount) : ""}</td><td>${l.amount > 0 ? mad(l.amount) : ""}</td></tr>`).join("")}
+          </tbody></table>
+          <div class="p-tot"><b>Nouveau solde</b><b>${D.closing === "" ? "" : mad(num(D.closing))}</b></div>
+        </div>`;
+      }
+      $("doc").innerHTML = `<div class="pst-doc-head"><b>Document</b><span class="muted">${paper ? (D.isNew ? (D.fromDoc || "from the client's upload") : `${(D.ref || "doc").replace(/\W+/g, "-")}.pdf`) : ""}</span><span class="grow"></span>
+          ${paper ? `<button class="icon-btn sm" title="Zoom out" data-z="-1">−</button><button class="icon-btn sm" title="Zoom in" data-z="1">+</button><button class="icon-btn sm" title="Open in a window" data-demo="Opens the document in its own window, e.g. on a second screen (demo).">${icon("export")}</button>` : ""}</div>
+        <div class="pst-doc-body">${paper || `<div class="empty-sm" style="padding:40px 16px;text-align:center">${icon("clip")}<br>No document attached.<br><button class="btn sm" style="margin-top:10px" data-demo="Pick a file, or one the client uploaded (demo).">Attach a document</button></div>`}</div>`;
+      let z = +(sessionStorage.getItem("demo-doc-zoom") || 1);
+      const apply = () => { const p = $("doc").querySelector(".paper"); if (p) p.style.zoom = z; };
+      $("doc").querySelectorAll("[data-z]").forEach((b) => (b.onclick = () => { z = Math.min(1.6, Math.max(0.7, z + 0.15 * +b.dataset.z)); sessionStorage.setItem("demo-doc-zoom", z); apply(); }));
+      apply();
+    }
+
+    // ---------------------------------------------------------------- keyboard
+    document.addEventListener("keydown", (e) => {
+      if (document.querySelector(".overlay, .drawer-wrap")) return;
+      if (e.ctrlKey && e.key === "Enter") { e.preventDefault(); if (!locked()) validate(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); if (!locked()) toast("Draft saved (demo)."); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); open(null); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "d" && e.target.matches(".cell")) {
+        e.preventDefault();
+        const i = +e.target.dataset.i, k = e.target.dataset.k;
+        if (i > 0) { e.target.value = e.target.closest("tbody").children[i - 1].querySelector(`[data-k="${k}"]`).value; e.target.dispatchEvent(new Event("change")); }
+      } else if (e.key === "Enter" && e.target.matches("#form input, #form select")) {
+        e.preventDefault();
+        const all = [...$("form").querySelectorAll("input:not([readonly]), select:not([disabled])")];
+        const i = all.indexOf(e.target);
+        e.target.dispatchEvent(new Event("change"));
+        const again = [...$("form").querySelectorAll("input:not([readonly]), select:not([disabled])")];
+        (again[i + 1] || again[i])?.focus();
+      }
+    });
+
+    $("new-btn").onclick = () => open(null);
+    $("fq").oninput = drawList;
+    document.querySelectorAll('[name="f-per"], [name="f-st"]').forEach((el) => (el.onchange = drawList));
+    // open: a new document, the first draft, or the latest one
+    const first = qs.get("new") || qs.get("doc") ? null : entries.find((e) => e.id === +qs.get("e")) || entries.find((e) => e.status === "draft") || entries[entries.length - 1] || null;
+    open(first);
+    // opened from Incoming documents: the new invoice starts from the document's fields
+    const src = GES.docs.find((d) => d.id === +qs.get("doc"));
+    if (src && /^(purchase|sale)$/.test(src.type) && KIND === "invoice" && D.isNew) {
+      const t = TP[src.tp];
+      Object.assign(D, { ref: src.ref, docDate: src.date ? dmy(src.date) : "", tp: src.tp, due: src.date && t ? dmy(new Date(src.date.getTime() + t.term * 864e5)) : "", fromDoc: src.file });
+      const acc = t?.defAccount || "61250000", rate = src.ht ? Math.round(src.vat / src.ht * 100) : 20;
+      D.lines = (src.lines || [[ACC.accountLabel(acc), src.ht]]).map(([label, ht]) => ({ account: acc, label, ht, rate }));
+      drawForm(); drawDoc();
+      toast(`Filled from ${src.file}: check the fields, then validate.`);
+    }
+  </script>
+</body>
+</html>

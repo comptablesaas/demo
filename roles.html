@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Roles & permissions · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+</head>
+<body data-page="roles" data-tabs="users,roles">
+  <main id="page" class="page">
+    <div class="page-head">
+      <div>
+        <div class="breadcrumb">Settings › Firm</div>
+        <h1>Roles & permissions</h1>
+        <div class="sub">A role is a set of permissions. Give it to a user for the whole firm, or for one folder.</div>
+      </div>
+      <div class="actions"><button class="btn primary" id="new-btn"></button></div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:300px 1fr;gap:20px;align-items:start">
+      <div class="card">
+        <div class="card-head"><h2>Roles</h2></div>
+        <div class="role-list" id="role-list"></div>
+        <div class="card-body hint">Built-in roles can't be changed. Copy one to make your own.</div>
+      </div>
+
+      <div class="card" id="detail"></div>
+    </div>
+  </main>
+
+  <!-- Filters the permission table of the selected role. -->
+  <template id="page-filters" data-title="Filter permissions" data-sub="Applies to the permissions of the selected role">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="pq" placeholder="Permission name or code" aria-label="Search permissions" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Applies</h3>
+      <div class="fp-chips" role="radiogroup" aria-label="Applies">
+        <label class="opt"><input type="radio" name="f-level" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-level" value="firm" /><span>Firm</span></label>
+        <label class="opt"><input type="radio" name="f-level" value="folder" /><span>Per folder</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Show planned permissions</span><input type="checkbox" role="switch" id="f-planned" checked /></label>
+      <label class="fp-switch"><span>Only what this role can do</span><input type="checkbox" role="switch" id="f-has" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    let current = DEMO.roles[2];
+    let showPlanned = true;
+    $("new-btn").innerHTML = `${icon("plus")} New role`;
+
+    function drawList() {
+      $("role-list").innerHTML = DEMO.roles.map((r) => `
+        <div class="role-item ${r === current ? "active" : ""}" data-id="${r.id}">
+          <span class="avatar" style="border-radius:8px">${icon(r.system ? "shield" : "users")}</span>
+          <div style="min-width:0"><div class="n">${r.name}</div><div class="d">${r.users} user${r.users === 1 ? "" : "s"} · ${r.codes.length} permissions</div></div>
+          <span class="right">${r.system ? `<span class="badge outline">${icon("lock")} Built-in</span>` : `<span class="badge info">Custom</span>`}</span>
+        </div>`).join("");
+      $("role-list").querySelectorAll("[data-id]").forEach((el) => el.onclick = () => { current = DEMO.roles.find((r) => r.id === el.dataset.id); drawList(); drawDetail(); });
+    }
+
+    function drawDetail() {
+      const r = current, ro = r.system;
+      const q = $("pq").value.trim().toLowerCase(), level = document.querySelector('[name="f-level"]:checked').value, onlyHas = $("f-has").checked;
+      showPlanned = $("f-planned").checked;
+      setFilterState({ count: !!q + !!level + !showPlanned + onlyHas, onClear: () => {
+        $("pq").value = ""; $("f-planned").checked = true; $("f-has").checked = false;
+        document.querySelector('[name="f-level"][value=""]').checked = true; drawDetail();
+      } });
+      $("detail").innerHTML = `
+        <div class="form-head">
+          <div class="ttl" style="flex:1">
+            ${ro ? `<h2>${r.name}</h2>` : `<div class="field" style="max-width:320px"><label>Role name <span class="req">*</span></label><input class="input" value="${r.name}"></div>`}
+            <div class="muted">${r.desc}</div>
+          </div>
+          <div class="actions">
+            ${ro ? `<button class="btn" id="copy-btn">${icon("copy")} Copy as new role</button>`
+              : `<button class="btn danger" data-demo="Would delete the role, if no user has it.">${icon("trash")} Delete</button><button class="btn primary" data-demo="Saved (demo: nothing is saved).">Save</button>`}
+          </div>
+        </div>
+        ${ro ? `<div style="padding:12px 20px 0"><div class="notice">${icon("lock")}<span>Built-in roles are read-only, so every firm starts from the same base.</span></div></div>` : ""}
+        <div style="padding:8px 8px 12px">
+          <table class="perm-table">
+            <thead><tr><th>Permission</th><th class="c">Applies</th><th class="c">${r.name}</th></tr></thead>
+            <tbody>${DEMO.permissions.map((g) => {
+              if (level && (g.level === "firm") !== (level === "firm")) return "";
+              const items = g.items.filter(([code, label, built]) => (built || showPlanned) && (!onlyHas || r.codes.includes(code))
+                && (!q || `${label} ${code}`.toLowerCase().includes(q)));
+              if (!items.length) return "";
+              return `<tr class="grp"><td colspan="3">${g.group}</td></tr>` + items.map(([code, label, built]) => `
+                <tr class="${built ? "" : "future"}">
+                  <td>${label} ${built ? "" : `<span class="badge outline" style="margin-left:6px">planned</span>`}<div class="code">${code}</div></td>
+                  <td class="c"><span class="tag">${g.level === "firm" ? "Firm" : "Per folder"}</span></td>
+                  <td class="c"><input type="checkbox" style="accent-color:var(--primary);width:16px;height:16px" ${r.codes.includes(code) ? "checked" : ""} ${ro || !built ? "disabled" : ""}/></td>
+                </tr>`).join("");
+            }).join("") || `<tr><td colspan="3" class="empty" style="padding:24px;text-align:center;color:var(--muted)">No permission matches these filters.</td></tr>`}</tbody>
+          </table>
+        </div>
+        <div class="card-body" style="border-top:1px solid var(--border)">
+          <div class="notice warn">${icon("alert")}<span><b>Firm</b> permissions come only from a user's firm role. <b>Per folder</b> permissions come from the folder role if there is one, otherwise from the firm role. Planned permissions arrive with their features (entries, closing, VAT).</span></div>
+        </div>`;
+      $("copy-btn") && ($("copy-btn").onclick = () => toast(`Would create "${r.name} (copy)", editable.`));
+    }
+
+    $("pq").oninput = () => drawDetail();
+    document.querySelectorAll('[name="f-level"], #f-planned, #f-has').forEach((el) => (el.onchange = () => drawDetail()));
+
+    $("new-btn").onclick = () => {
+      const d = showDialog(`
+        <div class="dialog-head"><h2>New role</h2><button class="icon-btn" data-close>${icon("x")}</button></div>
+        <div class="dialog-body">
+          <div class="field"><label>Role name <span class="req">*</span></label><input class="input" placeholder="For example: VAT assistant" /></div>
+          <div class="field"><label>Start from</label><select class="input">${DEMO.roles.map((r) => `<option>${r.name}</option>`).join("")}<option>Nothing</option></select>
+          <div class="hint">Its permissions are copied; you then tick or untick them.</div></div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" data-close data-demo="Role created (demo: nothing is saved).">Create</button></div>`, "sm");
+    };
+
+    drawList(); drawDetail();
+  </script>
+</body>
+</html>

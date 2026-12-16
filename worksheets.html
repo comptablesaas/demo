@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Excel worksheets · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- CON-09 · spec: product/docs/I. Comptabilite/3. Consultations comptables/9. Feuilles de calcul Excel.md -->
+<body data-page="worksheets">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice warn" style="margin-bottom:14px"><span><b>Planned after the first version.</b> Until then every grid and report exports to Excel. This sheet shows the idea: formulas such as <span class="mono">=SOLDE("6121";1;12)</span> read balances from the folder, and the sheet is kept with the folder on the server.</span></div>
+    <div class="grid-card ws">
+      <div class="toolbar">
+        <span class="mono ws-ref" id="ref">A1</span>
+        <input class="input mono ws-bar" id="bar" aria-label="Formula" />
+        <button class="btn sm" id="sheet-tab">${"Sheet"}</button>
+      </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 330px)"><table class="ws-grid" id="sheet"></table></div>
+      <div class="grid-foot"><span class="ws-tabs"><b>Margins 2026</b><span class="muted">+</span></span><span class="grow"></span><span>Functions: SOLDE(account; from; to), SUM(A1:A5), + − × ÷</span></div>
+    </div>
+  </main>
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    $("sheet-tab").textContent = "Saved with folder ATLAS";
+    $("sheet-tab").disabled = true;
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Consultations › Analysis", title: "Excel worksheets", sub: "spreadsheets that read the folder's balances",
+      actions: `<button class="btn" data-demo="Opens in Excel with the values (demo).">${icon("export")} Open in Excel</button>` });
+    const COLS = "ABCDE", ROWS = 12;
+    const cells = {
+      A1: "Margins 2026", A3: "Sales of products", B3: '=-SOLDE("7121";1;12)', A4: "Sales of services", B4: '=-SOLDE("7124";1;12)', A5: "Turnover", B5: "=SUM(B3:B4)",
+      A7: "Raw materials", B7: '=SOLDE("6121";1;12)', A8: "Other purchases", B8: '=SOLDE("6125";1;12)', A9: "Gross margin", B9: "=B5-B7-B8", A10: "Margin rate", B10: "=B9/B5*100",
+      C1: "Q4 only", C3: '=-SOLDE("7121";10;12)', C4: '=-SOLDE("7124";10;12)', C5: "=SUM(C3:C4)", C7: '=SOLDE("6121";10;12)', C8: '=SOLDE("6125";10;12)', C9: "=C5-C7-C8", C10: "=C9/C5*100",
+    };
+    const solde = (acc, from, to) => LEDGER.lines().filter((l) => l.account.startsWith(acc) && l.entry.journal !== "ANV" && l.entry.period >= from && l.entry.period <= to).reduce((t, l) => t + l.debit - l.credit, 0);
+    function value(ref, seen = new Set()) {
+      const raw = cells[ref];
+      if (raw == null) return "";
+      if (!String(raw).startsWith("=")) return raw;
+      if (seen.has(ref)) return "#CYCLE";
+      seen.add(ref);
+      let ex = raw.slice(1)
+        .replace(/SOLDE\("(\d+)";(\d+);(\d+)\)/g, (_, a, f, t) => `(${solde(a, +f, +t)})`)
+        .replace(/SUM\(([A-E])(\d+):([A-E])(\d+)\)/g, (_, c1, r1, c2, r2) => { let s = 0; for (let r = +r1; r <= +r2; r++) for (let c = COLS.indexOf(c1); c <= COLS.indexOf(c2); c++) s += +value(COLS[c] + r, seen) || 0; return `(${s})`; })
+        .replace(/\b([A-E])(\d+)\b/g, (_, c, r) => `(${+value(c + r, seen) || 0})`);
+      if (!/^[\d\s().+\-*/e]+$/.test(ex)) return "#ERROR";
+      try { return Function(`return (${ex})`)(); } catch { return "#ERROR"; }   // only digits and operators reach here
+    }
+    let sel = "B9";
+    function draw() {
+      $("sheet").innerHTML = `<thead><tr><th></th>${[...COLS].map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${Array.from({ length: ROWS }, (_, i) => `<tr><th>${i + 1}</th>${[...COLS].map((c) => {
+        const ref = c + (i + 1), v = value(ref), num = typeof v === "number";
+        return `<td data-ref="${ref}" class="${ref === sel ? "on" : ""} ${num ? "num" : ""} ${ref === "A1" || /^A(5|9)$/.test(ref) ? "b" : ""}">${num ? (/10$/.test(ref) ? `${v.toFixed(1).replace(".", ",")} %` : mad(v)) : v}</td>`;
+      }).join("")}</tr>`).join("")}</tbody>`;
+      $("sheet").querySelectorAll("td").forEach((td) => (td.onclick = () => { sel = td.dataset.ref; draw(); }));
+      $("ref").textContent = sel; $("bar").value = cells[sel] ?? "";
+    }
+    $("bar").addEventListener("keydown", (e) => { if (e.key === "Enter") { cells[sel] = $("bar").value; draw(); } });
+    draw();
+  </script>
+</body>
+</html>

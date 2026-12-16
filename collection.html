@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Collection overview · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- DOC-09 · spec: product/docs/II. Gestion/1. Collecte des documents/3. Supervision de la collecte.md -->
+<body data-page="collection">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="section-title"><h3 style="margin:0">How documents reach the firm · <span id="cur-code"></span></h3><p>The ways in, for the folder in use</p></div>
+    <div class="channels" id="channels"></div>
+    <div class="section-title" style="margin-top:18px"><h3 style="margin:0">Who has sent what</h3><p>Every folder of the firm, documents received per month (client's app and the firm's uploads)</p></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 230px)"><table class="data heat" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span class="legend"><span class="heat-key"><i style="--a:8%"></i><i style="--a:25%"></i><i style="--a:45%"></i><i style="--a:65%"></i></span> fewer to more documents</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter folders">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Folder code or name" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>This month</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-month" value="" checked /><span>All folders</span></label>
+        <label class="opt"><input type="radio" name="f-month" value="none" /><span>Nothing received yet</span></label>
+        <label class="opt"><input type="radio" name="f-month" value="some" /><span>Received</span></label>
+      </div>
+      <label class="fp-switch"><span>Only folders without the mobile app</span><input type="checkbox" role="switch" id="f-noapp" /></label>
+    </section>
+    <section class="fp-sec">
+      <h3>Accountant</h3>
+      <div class="fp-chips" id="f-mgr"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>VAT returns</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-vat" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-vat" value="Monthly" /><span>Monthly</span></label>
+        <label class="opt"><input type="radio" name="f-vat" value="Quarterly" /><span>Quarterly</span></label>
+        <label class="opt"><input type="radio" name="f-vat" value="Not subject" /><span>Not subject</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TODAY = LEDGER.TODAY, C = GES.collection, M6 = GES.MONTHS6, F = DEMO.currentFolder();
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const ago = (d) => { const n = Math.floor((TODAY - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5); return n <= 0 ? `today ${d.toTimeString().slice(0, 5)}` : n === 1 ? "yesterday" : `${n} days ago`; };
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Document collection", title: "Collection overview", sub: "the ways documents come in, and which clients have sent theirs",
+      actions: `<a class="btn" href="inbox.html">${icon("inbox")} Incoming documents</a><button class="btn" id="remind-all">${icon("send")} Remind those with nothing</button>` });
+    $("cur-code").textContent = F.code;
+
+    // ---------------------------------------------------------------- the channels of the folder in use
+    const mine = GES.docs, dec = (d) => d.received.getMonth() === 11;
+    const ch = [
+      { ico: "mobile", name: "Client's mobile app", n: mine.filter((d) => d.origin === "app" && dec(d)).length, line: `Last document ${ago(mine.filter((d) => d.origin === "app").sort((a, b) => b.received - a.received)[0].received)} · ${F.contact}`, href: "inbox.html", btn: "View" },
+      { ico: "export", name: "Uploaded by the firm", n: mine.filter((d) => d.origin === "upload" && dec(d)).length, line: "Drag-and-drop in the incoming documents", href: "inbox.html", btn: "View" },
+      { ico: "trash", name: "Recycle bin", n: mine.filter((d) => d.status === "rejected").length, line: "Rejected documents, kept for the audit trail", href: "inbox.html", btn: "View", sub: "in the bin" },
+      { ico: "message", name: "Folder's own email address", later: "After V1", line: `<span class="mono">${F.code.toLowerCase()}.cabinet-exemple@docs.fiducompta.example</span><br>Clients forward invoices; they arrive here without anyone reading a mailbox.` },
+      { ico: "building", name: "E-invoices (DGI)", later: "Later", line: "Once Morocco's e-invoicing platform is live: suppliers' invoices would arrive already read, in UBL." },
+    ];
+    $("channels").innerHTML = ch.map((c) => `
+      <div class="card channel ${c.later ? "later" : ""}">
+        <div class="ch-top"><span class="ntf-ico ${c.later ? "" : "info"}">${icon(c.ico)}</span><b>${c.name}</b>${c.later ? `<span class="later-tag">${c.later}</span>` : ""}</div>
+        ${c.later ? "" : `<div class="ch-n"><span class="mono">${c.n}</span> ${c.sub || "this month"}</div>`}
+        <div class="ch-line">${c.line}</div>
+        ${c.href ? `<a class="btn sm" href="${c.href}">${c.btn}</a>` : ""}
+      </div>`).join("");
+
+    // ---------------------------------------------------------------- every folder, month by month
+    const managers = [...new Set(C.map((r) => r.f.manager))];
+    $("f-mgr").innerHTML = `<label class="opt"><input type="radio" name="f-mgr" value="" checked /><span>Everyone</span></label>` + managers.map((m) => `<label class="opt"><input type="radio" name="f-mgr" value="${m}" /><span>${m}</span></label>`).join("");
+    const total = (r, i) => r.counts[i] + r.uploads[i];
+    const max = Math.max(...C.flatMap((r) => M6.map((_, i) => total(r, i))));
+    const state = (r) => (total(r, 5) ? "some" : total(r, 4) ? "none" : "two");
+    const STATE = { some: (r) => `<span class="badge ok">${icon("check")} ${total(r, 5)} received</span>`, none: () => `<span class="badge warn">Nothing yet</span>`, two: () => `<span class="badge bad">${icon("alert")} Nothing for 2 months</span>` };
+
+    const grid = makeGrid($("grid"), {
+      key: (r) => r.f.code, sort: "state",
+      onOpen: (r) => (location.href = `folder.html?code=${r.f.code}`),
+      columns: [
+        { key: "code", label: "Folder", sort: (r) => r.f.code, render: (r) => `<b class="mono">${r.f.code}</b><span class="sub-line">${esc(r.f.name)}</span>` },
+        { key: "mgr", label: "Accountant", sort: (r) => r.f.manager, render: (r) => r.f.manager },
+        { key: "vat", label: "VAT", sort: (r) => r.f.vat, render: (r) => `${r.f.vat}<span class="sub-line">${r.f.mobile ? "Mobile app" : "No mobile app"}</span>` },
+        ...M6.map((m, i) => ({ key: "m" + i, label: m, num: true, thCls: "c", sort: (r) => total(r, i),
+          render: (r) => { const n = total(r, i); return `<span class="hc" style="--a:${n ? Math.round(8 + (n / max) * 60) : 0}%" title="${m}: ${r.counts[i]} from the app, ${r.uploads[i]} uploaded by the firm">${n || "·"}</span>`; } })),
+        { key: "state", label: "December", sort: (r) => ({ two: 0, none: 1, some: 2 })[state(r)] * 1000 + total(r, 5), render: (r) => STATE[state(r)](r) },
+        { key: "pending", label: "To process", num: true, render: (r) => (r.pending ? `<a href="inbox.html">${r.pending}</a>` : `<span class="faint">—</span>`) },
+        { key: "last", label: "Last document", sort: (r) => +r.last, render: (r) => ago(r.last) },
+        { key: "act", label: "", sortable: false, render: (r) => (state(r) !== "some" ? `<button class="icon-btn sm" data-remind="${r.f.code}" title="${r.f.mobile ? "Ask for the documents in the app" : "No app: call the contact"}">${icon(r.f.mobile ? "send" : "phone")}</button>` : "") },
+      ],
+    });
+
+    function draw() {
+      const q = $("fq").value.trim().toLowerCase(), mon = chipValue("f-month"), mgr = chipValue("f-mgr"), vat = chipValue("f-vat"), noapp = $("f-noapp").checked;
+      const rows = C.filter((r) => (!q || `${r.f.code} ${r.f.name}`.toLowerCase().includes(q)) && (!mgr || r.f.manager === mgr) && (!vat || r.f.vat === vat) && (!noapp || !r.f.mobile)
+        && (!mon || (mon === "some" ? state(r) === "some" : state(r) !== "some")));
+      const shown = grid.render(rows);
+      $("grid").querySelectorAll("[data-remind]").forEach((b) => (b.onclick = () => remind([C.find((r) => r.f.code === b.dataset.remind)])));
+      const none = C.filter((r) => state(r) !== "some");
+      $("kpis").innerHTML = [
+        ["check", "ok", `${C.length - none.length} / ${C.length}`, "folders have sent documents in December", "some"],
+        ["alert", none.length ? "warn" : "ok", none.length, "with nothing yet this month", "none"],
+        ["inbox", "", C.reduce((t, r) => t + r.pending, 0), "documents waiting to be processed, firm-wide", ""],
+        ["mobile", "", C.filter((r) => !r.f.mobile).length, "folders without the mobile app", "noapp"],
+      ].map(([i, k, v, l, f]) => `<button class="kpi" data-k="${f}"><span class="ico ${k}">${icon(i)}</span><span><span class="v">${v}</span><span class="l" style="display:block">${l}</span></span></button>`).join("");
+      $("kpis").querySelectorAll("[data-k]").forEach((b) => (b.onclick = () => {
+        const k = b.dataset.k;
+        if (k === "noapp") $("f-noapp").checked = true; else if (k) document.querySelector(`[name="f-month"][value="${k}"]`).checked = true; else location.href = "inbox.html";
+        draw();
+      }));
+      $("count").textContent = `${shown.length} of ${C.length} active folders · double-click to open a folder`;
+      const used = !!q + !!mon + !!mgr + !!vat + noapp;
+      setFilterState({ count: used, shown: `${shown.length} folders shown`, onClear: () => { $("fq").value = ""; chipReset("f-month", "f-mgr", "f-vat"); $("f-noapp").checked = false; draw(); } });
+    }
+
+    function remind(rows) {
+      const app = rows.filter((r) => r.f.mobile), call = rows.filter((r) => !r.f.mobile);
+      const o = showDialog(`
+        <div class="dialog-head"><h2>Ask for December's documents</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <div>${app.length ? `<b>${app.length} folder${app.length > 1 ? "s" : ""}</b> get the message in the mobile app: ${app.map((r) => r.f.code).join(", ")}.` : ""}
+            ${call.length ? `<div class="notice warn" style="margin-top:8px">${icon("phone")}<div>${call.map((r) => r.f.code).join(", ")} ${call.length > 1 ? "don't" : "doesn't"} use the app: call the contact instead.</div></div>` : ""}</div>
+          ${app.length ? `<div class="field"><label for="rm-msg">Message (each client gets it in their own language)</label>
+            <textarea class="input" id="rm-msg" rows="5" style="height:auto;padding:8px 10px">Bonjour,\n\nNous n'avons pas encore reçu vos documents de décembre (factures d'achat et de vente, relevés bancaires). Pouvez-vous nous les envoyer depuis l'application avant le 10 janvier ?\n\nMerci,\n${DEMO.firm.name}</textarea></div>` : ""}
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button>${app.length ? `<button class="btn primary" id="rm-ok">${icon("send")} Send to ${app.length}</button>` : ""}</div>`, "sm");
+      const ok = o.querySelector("#rm-ok");
+      if (ok) ok.onclick = () => { closeDialog(); toast(`Reminder sent to ${app.length} client${app.length > 1 ? "s" : ""} in the mobile app.`); };
+    }
+    $("remind-all").onclick = () => remind(C.filter((r) => state(r) !== "some"));
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-month"], [name="f-mgr"], [name="f-vat"], #f-noapp').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

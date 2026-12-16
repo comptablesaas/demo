@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Analysis tables · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- CON-08 · spec: product/docs/I. Comptabilite/3. Consultations comptables/8. Tableaux d'analyse.md -->
+<body data-page="analysis">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 330px)"><table class="data stmt" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Templates are managed in Settings › Tables</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Analysis settings">
+    <section class="fp-sec">
+      <h3>Template</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-tpl" value="esg" checked /><span>Operating statement (ESG)</span></label>
+        <label class="opt"><input type="radio" name="f-tpl" value="cpc" /><span>Income statement (CPC)</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Period</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-per" value="12" checked /><span>Year to date</span></label>
+        <label class="opt"><input type="radio" name="f-per" value="9" /><span>To September</span></label>
+        <label class="opt"><input type="radio" name="f-per" value="6" /><span>First half</span></label>
+      </div>
+    </section>
+    <section class="fp-sec">
+      <h3>Columns</h3>
+      <label class="fp-switch"><span>Compare with 2025</span><input type="checkbox" role="switch" id="f-n1" checked /></label>
+      <label class="fp-switch"><span>Tax add-backs (réintégrations)</span><input type="checkbox" role="switch" id="f-rei" checked /></label>
+      <label class="fp-switch"><span>Round to units</span><input type="checkbox" role="switch" id="f-round" /></label>
+      <label class="fp-switch"><span>Account detail</span><input type="checkbox" role="switch" id="f-detail" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Consultations › Analysis", title: "Analysis tables", sub: "management balances, compared with last year",
+      actions: `<button class="btn" data-demo="Shared with the client in the client app (demo).">${icon("mobile")} Show to the client</button><button class="btn" data-demo="Exported to Excel (demo: no file).">${icon("export")} Excel</button>` });
+    // 2025 by ESG line, from the made-up 2025 income statement
+    const ESG_2025 = { E3: CPC_2025.C12, E6: CPC_2025.C22, E7: CPC_2025.C23, E9: CPC_2025.C24, E10: CPC_2025.C25, E14: CPC_2025.C27, E15: (CPC_2025.C4 || 0) - CPC_2025.C5, E16: -CPC_2025.C9, E17: CPC_2025.C12b };
+    // expenses the tax rules don't allow, by line (estimates: the closing entries of 2026 aren't posted yet)
+    const REI = {
+      E14: [24000, "Depreciation of the manager's car above the 300,000 MAD ceiling (see Vehicles)"],
+      E15: [4452.08, "Interest on the partner's current account above the maximum rate (see Interest on accounts)"],
+    };
+
+    function draw() {
+      const tpl = chipValue("f-tpl"), to = +chipValue("f-per"), n1 = $("f-n1").checked, rei = $("f-rei").checked, rnd = $("f-round").checked, detail = $("f-detail").checked;
+      const b = balancesTo(to), lines = STATEMENTS[tpl];
+      const cur = computeStatement(lines, b), prev = computeStatement(lines, {}, { n1: tpl === "esg" ? ESG_2025 : CPC_2025 });
+      const f = (v) => (v == null ? "" : Math.abs(v) < 0.005 ? `<span class="faint">—</span>` : `<span class="${v < 0 ? "neg" : ""}">${mad(v, { dec: rnd ? 0 : 2 })}</span>`);
+      const scale = to / 12;   // compare a part of the year with the same share of 2025
+      let body = "", reiTot = 0;
+      lines.forEach(([code, label, refs, kind]) => {
+        if (kind === "h") { body += `<tr class="st-h"><td colspan="7">${label}</td></tr>`; return; }
+        const v = cur.get(code).net, p = prev.get(code).net * scale, r = rei && REI[code] && to === 12 ? REI[code][0] : 0;
+        if (kind !== "T" && Math.abs(v) < 0.005 && Math.abs(p) < 0.005) return;   // a line empty in both years
+        reiTot += r;
+        body += `<tr class="${kind === "T" ? "st-T" : kind === "t" ? "st-t" : ""}"><td>${label}</td><td class="num mono">${f(v)}</td>
+          ${n1 ? `<td class="num mono">${f(p)}</td><td class="num mono">${f(v - p)}</td><td class="num mono">${Math.abs(p) > 0.005 ? `${((v - p) / Math.abs(p) * 100).toFixed(1).replace(".", ",")} %` : ""}</td>` : ""}
+          ${rei ? `<td class="num mono" ${r ? `title="${REI[code][1]}"` : ""}>${r ? f(r) : ""}</td>` : ""}</tr>`;
+        if (detail && !kind && refs) Object.entries(b).filter(([a, x]) => Math.abs(x) > 0.005 && refs.some((x2) => a.startsWith(x2.replace("-", "")))).forEach(([a, x]) => {
+          body += `<tr class="acc-row"><td><span class="mono">${a}</span> ${ACC.accountLabel(a)}</td><td class="num mono">${mad(Math.abs(x), { dec: rnd ? 0 : 2 })}</td>${n1 ? "<td></td><td></td><td></td>" : ""}${rei ? "<td></td>" : ""}</tr>`;
+        });
+      });
+      const net = cur.get(tpl === "esg" ? "ER8" : "CR13").net;
+      if (rei) body += `<tr class="st-T"><td>Taxable result, estimated (net result + add-backs)</td><td class="num mono">${f(net + reiTot)}</td>${n1 ? "<td></td><td></td><td></td>" : ""}<td class="num mono">${f(reiTot)}</td></tr>`;
+      $("grid").innerHTML = `<thead><tr><th>${tpl === "esg" ? "État des soldes de gestion" : "Compte de produits et charges"}</th><th class="num">2026${to < 12 ? ` (to ${MONTHS[to - 1]})` : ""}</th>
+        ${n1 ? `<th class="num">2025${to < 12 ? ` (${to}/12)` : ""}</th><th class="num">Variation</th><th class="num">%</th>` : ""}${rei ? `<th class="num" title="Expenses added back to compute the taxable profit">Add-backs</th>` : ""}</tr></thead><tbody>${body}</tbody>`;
+
+      const va = cur.get(tpl === "esg" ? "ER4" : "CT1").net, ebe = tpl === "esg" ? cur.get("ER5").net : cur.get("CR3").net, ca = (b["71210000"] || 0) + (b["71240000"] || 0);
+      $("kpis").innerHTML = [[icon("chart"), mad(-ca, { dec: 0 }), "turnover excl. VAT"], [icon("layers"), mad(va, { dec: 0 }), tpl === "esg" ? "value added" : "operating income"],
+        [icon("calc"), mad(ebe, { dec: 0 }), tpl === "esg" ? "gross operating surplus (EBE)" : "operating result"], [icon("check"), mad(net, { dec: 0 }), "net result, provisional"]]
+        .map(([i, v, l]) => `<div class="kpi" style="cursor:default"><span class="ico">${i}</span><span><span class="v mono">${v}</span><span class="l" style="display:block">${l}</span></span></div>`).join("");
+      $("count").textContent = `${tpl === "esg" ? "ESG" : "CPC"} · 2026 to ${MONTHS[to - 1]}${rei && to < 12 ? " · add-backs are shown for the full year only" : ""}`;
+      const used = (tpl !== "esg") + (to !== 12) + !n1 + !rei + rnd + detail;
+      setFilterState({ count: used, shown: `${tpl.toUpperCase()} to ${MONTHS[to - 1]}`, onClear: () => { chipReset("f-tpl", "f-per"); $("f-n1").checked = $("f-rei").checked = true; $("f-round").checked = $("f-detail").checked = false; draw(); } });
+    }
+    document.querySelectorAll('[name="f-tpl"], [name="f-per"], #f-n1, #f-rei, #f-round, #f-detail').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

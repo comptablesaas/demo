@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Supplier open items · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+  <script src="assets/js/open-items.js"></script>
+</head>
+<!-- TRE-02 · spec: product/docs/II. Gestion/4. Tresorerie/3. Postes ouverts fournisseurs.md -->
+<body data-page="openitems-s">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice" id="law" style="margin-bottom:12px"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 300px)"><table class="data oi" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>The December bank statement is still a draft: its payments are matched once it is validated · click ▸ for the invoices</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter open items">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Name or account" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Reference date</h3>
+      <input class="input mono" type="date" id="ref" value="2026-12-16" min="2026-01-01" max="2026-12-31" aria-label="Reference date" />
+      <div class="fp-hint">Open items as they stood on that date: later payments are left out.</div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-sel" value="" checked /><span>All with open items</span></label>
+        <label class="opt"><input type="radio" name="f-sel" value="due" /><span>With overdue amounts</span></label>
+        <label class="opt"><input type="radio" name="f-sel" value="30" /><span>Over 30 days late</span></label>
+        <label class="opt"><input type="radio" name="f-sel" value="60" /><span>Over 60 days</span></label>
+        <label class="opt"><input type="radio" name="f-sel" value="90" /><span>Over 90 days</span></label>
+        <label class="opt"><input type="radio" name="f-sel" value="legal" /><span>Past the legal term</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    mountOpenItems("S");
+  </script>
+</body>
+</html>

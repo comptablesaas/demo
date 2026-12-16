@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Invoices found in email · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/gestion-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- DOC-12 · spec: product/docs/II. Gestion/1. Collecte des documents/1. Recherche factures par email.md -->
+<body data-page="mailfind">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="notice" style="margin-bottom:12px"></div>
+    <div class="mail3">
+      <section class="card mf-list" aria-label="Emails">
+        <div class="mf-box" id="box"></div>
+        <div class="mf-items" id="items"></div>
+      </section>
+      <section class="card mf-read" id="read" aria-label="Email"></section>
+      <section class="card mf-sel" aria-label="Selected invoices">
+        <div class="card-head"><b>Selected invoices</b><span class="muted" id="sel-n"></span></div>
+        <div class="mf-sel-list" id="sel"></div>
+        <div class="mf-sel-foot">
+          <div class="hint">Each file goes to the incoming documents of its folder, with the email as its origin.</div>
+          <button class="btn primary" id="process" disabled></button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter emails">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Sender, subject or file" aria-label="Search" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Only emails with attachments</span><input type="checkbox" role="switch" id="f-att" checked /></label>
+      <label class="fp-switch"><span>Only unread</span><input type="checkbox" role="switch" id="f-unread" /></label>
+      <label class="fp-switch"><span>Hide emails already processed</span><input type="checkbox" role="switch" id="f-done" /></label>
+    </section>
+    <section class="fp-sec">
+      <h3>Folder</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-fold" value="" checked /><span>All</span></label>
+        <label class="opt"><input type="radio" name="f-fold" value="cur" /><span>This folder only</span></label>
+        <label class="opt"><input type="radio" name="f-fold" value="none" /><span>No folder found</span></label>
+      </div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TODAY = LEDGER.TODAY, MAILS = GES.mails, CUR = DEMO.currentFolder().code;
+    const esc = (x) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const dayOf = (d) => { const n = Math.floor((TODAY - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5); return n <= 0 ? "Today" : n === 1 ? "Yesterday" : d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }); };
+    const BOXES = [["factures@cabinet-exemple.ma", "Shared · invoices", false], ["n.benali@cabinet-exemple.ma", "Nadia Benali", true]];
+    const picked = new Map();   // "mailId|file" → { mail, file, folder }
+    let cur = MAILS.find((m) => !m.read) || MAILS[0];
+
+    $("head").innerHTML = folderPageHead({ crumb: "Management › Document collection", title: `Invoices found in email <span class="later-tag">After V1</span>`, sub: "read a mailbox and send the invoices it holds to processing",
+      actions: `<a class="btn" href="inbox.html">${icon("inbox")} Incoming documents</a><button class="btn" data-demo="Mailboxes are set up in Settings › Email accounts (not designed yet).">${icon("settings")} Mailboxes</button>` });
+    document.querySelector(".notice").innerHTML = `${icon("info")}<div>Planned after the first version: the mobile app and drag-and-drop come first. A simpler option may replace this page: each folder gets <b>its own address</b>, for example <span class="mono">atlas.cabinet-exemple@docs.fiducompta.example</span>, and whatever is forwarded there lands in its incoming documents with no one reading a mailbox.</div>`;
+    $("box").innerHTML = `<select class="input" id="mbox" aria-label="Mailbox">${BOXES.map(([a, n, p]) => `<option value="${a}">${n} · ${a}${p ? " (private)" : ""}</option>`).join("")}</select>
+      <div class="hint" id="box-hint"></div>`;
+
+    function folderOf(m) { return m.folder ? DEMO.folders.find((f) => f.code === m.folder) : null; }
+    function why(m) {
+      const f = folderOf(m);
+      if (!f) return "No folder found: the sender is not a known third party or client contact.";
+      const tp = ACC.thirdParties.find((t) => t.email && t.email === m.addr);
+      return tp ? `Sender is a supplier of ${f.code} (${tp.name}).` : `Sender is the contact of ${f.code}.`;
+    }
+
+    function drawList() {
+      const q = $("fq").value.trim().toLowerCase(), fold = chipValue("f-fold"), private_ = $("mbox").value.startsWith("n.");
+      const rows = private_ ? [] : MAILS.filter((m) => (!$("f-att").checked || m.atts.length) && (!$("f-unread").checked || !m.read) && (!$("f-done").checked || !m.done)
+        && (!fold || (fold === "cur" ? m.folder === CUR : !m.folder)) && (!q || `${m.from} ${m.addr} ${m.subject} ${m.atts.map((a) => a[0]).join(" ")}`.toLowerCase().includes(q)));
+      let last = "";
+      $("items").innerHTML = rows.map((m) => {
+        const d = dayOf(m.when), head = d !== last ? `<div class="mf-day">${d}</div>` : ""; last = d;
+        return head + `<button class="mf-item ${m.read ? "" : "unread"} ${m === cur ? "sel" : ""}" data-id="${m.id}">
+          <span class="top"><b>${esc(m.from)}</b><span class="time">${m.when.toTimeString().slice(0, 5)}</span></span>
+          <span class="subj">${esc(m.subject)}</span>
+          <span class="meta">${m.atts.length ? `${icon("clip", "sm-ico")} ${m.atts.length}` : ""}${m.folder ? `<span class="folder-chip">${m.folder}</span>` : ""}${m.done ? `<span class="badge ok">${icon("check")} Processed</span>` : ""}</span>
+        </button>`;
+      }).join("") || `<div class="empty-sm">${private_ ? `${icon("lock")}<br>Private mailbox: only Nadia Benali can read it.` : "No email matches."}</div>`;
+      $("items").querySelectorAll("[data-id]").forEach((b) => (b.onclick = () => { cur = MAILS.find((m) => m.id === b.dataset.id); cur.read = true; drawList(); drawRead(); }));
+      $("box-hint").textContent = private_ ? "Marked private: other users of the firm can't open it." : `${MAILS.filter((m) => !m.read).length} unread · checked every 5 minutes on the server`;
+      const used = !!q + !!fold + !$("f-att").checked + $("f-unread").checked + $("f-done").checked;
+      setFilterState({ count: used, shown: `${rows.length} emails shown`, onClear: () => { $("fq").value = ""; chipReset("f-fold"); $("f-att").checked = true; $("f-unread").checked = $("f-done").checked = false; drawList(); } });
+    }
+
+    function drawRead() {
+      const m = cur;
+      if (!m) { $("read").innerHTML = `<div class="empty-sm" style="margin:auto">No email selected.</div>`; return; }
+      const f = folderOf(m);
+      $("read").innerHTML = `
+        <div class="mf-head">
+          <h2>${esc(m.subject)}</h2>
+          <div class="msgp-who" style="margin:0"><span class="avatar">${m.from.slice(0, 2).toUpperCase()}</span><div><b>${esc(m.from)}</b><div class="muted">${esc(m.addr)}</div></div><span class="muted msgp-time">${dmy(m.when)} ${m.when.toTimeString().slice(0, 5)}</span></div>
+        </div>
+        <div class="mf-body">
+          <div class="mf-text">${esc(m.body)}</div>
+          ${m.atts.length ? `<div class="mega-title" style="margin-top:18px">Attachments</div>
+          <div class="msgp-files">${m.atts.map(([n, kind, size]) => { const k = `${m.id}|${n}`; return `
+            <label class="msgp-file mf-att ${picked.has(k) ? "on" : ""}">
+              <input type="checkbox" data-k="${k}" ${picked.has(k) ? "checked" : ""} ${m.done ? "disabled" : ""} />
+              ${icon(kind === "invoice" ? "receipt" : "doc")}<span>${esc(n)} <span class="muted">· ${size}</span></span>
+              ${kind === "invoice" ? `<span class="badge info">Looks like an invoice</span>` : ""}
+            </label>`; }).join("")}</div>` : ""}
+        </div>
+        <div class="mf-foot">
+          <div class="field" style="flex:1"><label for="m-fold">Folder</label>
+            <select class="input" id="m-fold" ${m.done ? "disabled" : ""}><option value="">Choose a folder…</option>${DEMO.folders.filter((x) => x.active).map((x) => `<option value="${x.code}" ${x.code === m.folder ? "selected" : ""}>${x.code} · ${esc(x.name)}</option>`).join("")}</select>
+            <div class="hint">${why(m)}</div></div>
+          ${m.atts.length && !m.done ? `<button class="btn" id="m-all">${icon("check")} Select the invoices</button>` : ""}
+          <button class="btn" data-demo="Replies are sent from Outlook or Gmail; this page only reads (demo).">${icon("send")} Reply</button>
+        </div>`;
+      $("read").querySelectorAll("[data-k]").forEach((c) => (c.onchange = () => { toggle(m, c.dataset.k.split("|")[1], c.checked); }));
+      $("m-fold").onchange = () => { m.folder = $("m-fold").value; picked.forEach((p) => p.mail === m && (p.folder = m.folder)); drawList(); drawRead(); drawSel(); };
+      const all = $("m-all"); if (all) all.onclick = () => { m.atts.filter((a) => a[1] === "invoice").forEach((a) => toggle(m, a[0], true, false)); drawRead(); };
+    }
+
+    function toggle(m, file, on, redraw = true) {
+      const k = `${m.id}|${file}`;
+      on ? picked.set(k, { mail: m, file, folder: m.folder }) : picked.delete(k);
+      drawSel(); if (redraw) drawRead();
+    }
+
+    function drawSel() {
+      const list = [...picked.entries()];
+      $("sel-n").textContent = list.length ? `${list.length}` : "";
+      $("sel").innerHTML = list.map(([k, p]) => `<div class="mf-sel-item"><div style="min-width:0"><b>${esc(p.file)}</b><div class="muted">${esc(p.mail.from)}</div></div>
+          ${p.folder ? `<span class="folder-chip">${p.folder}</span>` : `<span class="badge warn">No folder</span>`}<button class="icon-btn sm" data-rm="${k}" title="Remove">${icon("x")}</button></div>`).join("")
+        || `<div class="empty-sm">Tick the attachments that are invoices.<br>They gather here, from several emails if needed.</div>`;
+      $("sel").querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { picked.delete(b.dataset.rm); drawSel(); drawRead(); }));
+      const missing = list.filter(([, p]) => !p.folder).length;
+      $("process").disabled = !list.length || missing > 0;
+      $("process").innerHTML = `${icon("inbox")} ${missing ? `${missing} without a folder` : `Process ${list.length || ""}`}`;
+    }
+
+    $("process").onclick = () => {
+      const byFolder = {};
+      picked.forEach((p) => { byFolder[p.folder] = (byFolder[p.folder] || 0) + 1; p.mail.done = true; });
+      picked.clear();
+      toast(`Sent to incoming documents: ${Object.entries(byFolder).map(([f, n]) => `${n} to ${f}`).join(", ")}.`);
+      drawList(); drawRead(); drawSel();
+    };
+    $("mbox").onchange = drawList;
+    $("fq").oninput = drawList;
+    document.querySelectorAll('[name="f-fold"], #f-att, #f-unread, #f-done').forEach((el) => (el.onchange = drawList));
+    cur.read = true;
+    drawList(); drawRead(); drawSel();
+  </script>
+</body>
+</html>

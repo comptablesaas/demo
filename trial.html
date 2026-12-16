@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Trial balance · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- CON-04 · spec: product/docs/I. Comptabilite/3. Consultations comptables/4. Balances comptables.md -->
+<body data-page="trial">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="grid-card">
+      <div class="toolbar">
+        <div class="btn-group" role="group" aria-label="Level">
+          <button class="btn sm" data-lv="1">Classes</button><button class="btn sm" data-lv="2">Headings</button><button class="btn sm" data-lv="3">Accounts</button><button class="btn sm on" data-lv="4">Sub-accounts</button>
+        </div>
+        <span class="grow"></span>
+        <span id="checks"></span>
+      </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 250px)"><table class="data tree" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click an account to open its ledger</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Trial balance settings">
+    <section class="fp-sec">
+      <h3>Presentation</h3>
+      <div class="fp-chips">
+        <label class="opt"><input type="radio" name="f-pres" value="gen" checked /><span>General</span></label>
+        <label class="opt"><input type="radio" name="f-pres" value="aux" /><span>With third-party detail</span></label>
+      </div>
+      <div class="fp-chips" style="margin-top:8px">
+        <label class="opt"><input type="radio" name="f-cols" value="6" checked /><span>6 columns</span></label>
+        <label class="opt"><input type="radio" name="f-cols" value="4" /><span>4 columns</span></label>
+      </div>
+      <div class="fp-hint">6 columns: opening, period movements and closing balance. 4 columns: total debit and credit, and the balance.</div>
+    </section>
+    <section class="fp-sec">
+      <h3>Periods</h3>
+      <div id="per-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Class</h3>
+      <div class="fp-chips" id="cls-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Include</h3>
+      <label class="fp-switch"><span>Draft entries</span><input type="checkbox" role="switch" id="f-drafts" /></label>
+      <label class="fp-switch"><span>Accounts without movements</span><input type="checkbox" role="switch" id="f-zero" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const TP = Object.fromEntries(ACC.thirdParties.map((t) => [t.key, t]));
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Consultations › General accounts", title: "Trial balance", sub: "balance générale of the folder",
+      actions: `<button class="btn" id="print-btn">${icon("doc")} Print</button><button class="btn" data-demo="Exported to Excel with the subtotals (demo: no file).">${icon("export")} Excel</button>` });
+    $("cls-chips").innerHTML = [["", "All"], ..."1234567".split("").map((c) => [c, `Class ${c}`])].map(([v, l], i) => `<label class="opt"><input type="radio" name="f-cls" value="${v}" ${i ? "" : "checked"} /><span>${l}</span></label>`).join("");
+    const per = periodPicker($("per-box"), { from: 1, to: 12, onChange: draw });
+    let level = 4;
+
+    function build() {
+      const { from, to } = per.value(), drafts = $("f-drafts").checked, cls = chipValue("f-cls");
+      const rows = LEDGER.trial({ from, to, drafts }).filter((r) => !cls || r.account[0] === cls);
+      const byAcc = Object.fromEntries(rows.map((r) => [r.account, r]));
+      const posts = ACC.chart.filter((a) => a.level === 4 && (!cls || a.number[0] === cls) && (byAcc[a.number] || $("f-zero").checked));
+      const z = () => ({ openD: 0, openC: 0, debit: 0, credit: 0 });
+      const add = (t, r) => { t.openD += r.openD || 0; t.openC += r.openC || 0; t.debit += r.debit || 0; t.credit += r.credit || 0; return t; };
+      // tree: class › heading › account › sub-account (› third parties)
+      const tree = [];
+      ACC.chart.filter((a) => a.level < 4).forEach((a) => {
+        const kids = posts.filter((p) => p.number.startsWith(a.number));
+        if (!kids.length) return;
+        tree.push({ a, lv: a.level, ...kids.reduce((t, p) => add(t, byAcc[p.number] || {}), z()) });
+        if (a.level === 3) kids.forEach((p) => {
+          tree.push({ a: p, lv: 4, ...add(z(), byAcc[p.number] || {}) });
+          if (chipValue("f-pres") === "aux" && /^(3421|4411)/.test(p.number)) {
+            const lines = LEDGER.lines({ drafts }).filter((l) => l.account === p.number && l.tp && (l.entry.journal === "ANV" || l.entry.period <= to));
+            [...new Set(lines.map((l) => l.tp))].forEach((k) => {
+              const t = z();
+              lines.filter((l) => l.tp === k).forEach((l) => { if (l.entry.journal === "ANV" || l.entry.period < from) { t.openD += l.debit; t.openC += l.credit; } else { t.debit += l.debit; t.credit += l.credit; } });
+              tree.push({ a: { number: k, label: TP[k].name }, lv: 5, tp: true, ...t });
+            });
+          }
+        });
+      });
+      const total = posts.reduce((t, p) => add(t, byAcc[p.number] || {}), z());
+      return { tree, total, posts };
+    }
+
+    const amt = (v) => (Math.abs(v) < 0.005 ? "" : mad(v));
+    /** Totals add debit balances and credit balances separately (their net is always zero). */
+    function totalCells(posts, six) {
+      const { from, to } = per.value(), byAcc = Object.fromEntries(LEDGER.trial({ from, to, drafts: $("f-drafts").checked }).map((r) => [r.account, r]));
+      const t = { oD: 0, oC: 0, d: 0, c: 0, bD: 0, bC: 0, tD: 0, tC: 0 };
+      posts.forEach((p) => {
+        const r = byAcc[p.number]; if (!r) return;
+        const open = r.openD - r.openC, bal = open + r.debit - r.credit;
+        t.oD += Math.max(open, 0); t.oC += Math.max(-open, 0); t.d += r.debit; t.c += r.credit; t.bD += Math.max(bal, 0); t.bC += Math.max(-bal, 0);
+        t.tD += r.openD + r.debit; t.tC += r.openC + r.credit;
+      });
+      const td = (v) => `<td class="num mono">${amt(v)}</td>`;
+      return six ? [t.oD, t.oC, t.d, t.c, t.bD, t.bC].map(td).join("") : [t.tD, t.tC, t.bD, t.bC].map(td).join("");
+    }
+    function draw() {
+      const { tree, total, posts } = build(), six = chipValue("f-cols") === "6";
+      const cells = (r) => {
+        const open = r.openD - r.openC, bal = open + r.debit - r.credit;
+        return six
+          ? `<td class="num mono">${amt(open > 0 ? open : 0)}</td><td class="num mono">${amt(open < 0 ? -open : 0)}</td><td class="num mono">${amt(r.debit)}</td><td class="num mono">${amt(r.credit)}</td><td class="num mono">${amt(bal > 0 ? bal : 0)}</td><td class="num mono">${amt(bal < 0 ? -bal : 0)}</td>`
+          : `<td class="num mono">${amt(r.openD + r.debit)}</td><td class="num mono">${amt(r.openC + r.credit)}</td><td class="num mono">${amt(bal > 0 ? bal : 0)}</td><td class="num mono">${amt(bal < 0 ? -bal : 0)}</td>`;
+      };
+      const head = six
+        ? `<tr><th rowspan="2" style="width:34%">Account</th><th colspan="2" class="c">Opening</th><th colspan="2" class="c">Period movements</th><th colspan="2" class="c">Closing balance</th></tr><tr><th class="num">Debit</th><th class="num">Credit</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Debit</th><th class="num">Credit</th></tr>`
+        : `<tr><th rowspan="2" style="width:34%">Account</th><th colspan="2" class="c">Total movements</th><th colspan="2" class="c">Balance</th></tr><tr><th class="num">Debit</th><th class="num">Credit</th><th class="num">Debit</th><th class="num">Credit</th></tr>`;
+      const shown = tree.filter((r) => r.lv <= level || (r.tp && level === 4));
+      $("grid").innerHTML = `<thead>${head}</thead><tbody>${shown.map((r) => `<tr class="lv${Math.min(r.lv, 4)} ${r.tp ? "tp-row" : ""}" data-acc="${r.lv === 4 ? r.a.number : ""}">
+          <td><span class="tcell" style="--lv:${r.lv - 1}"><span class="mono n">${r.tp ? "" : r.a.number}</span><span class="lb">${r.a.label}</span></span></td>${cells(r)}</tr>`).join("")
+        || `<tr><td colspan="7" class="empty">No account with movements.</td></tr>`}</tbody>
+        <tfoot><tr><td>Total</td>${totalCells(posts, six)}</tr></tfoot>`;
+      $("grid").querySelectorAll("tr[data-acc]").forEach((tr) => tr.dataset.acc && (tr.ondblclick = () => (location.href = `ledger.html?acc=${tr.dataset.acc}`)));
+      const d = total.openD + total.debit, c = total.openC + total.credit;
+      $("checks").innerHTML = Math.abs(d - c) < 0.01 ? `<span class="badge ok" title="CNC opinion no. 24, 2.5">${icon("check")} Debit = credit: ${mad(d)}</span>` : `<span class="badge warn">${icon("alert")} Out of balance by ${mad(d - c)}</span>`;
+      $("count").textContent = `${posts.length} accounts · ${per.label()}${$("f-drafts").checked ? " · drafts included" : ""}`;
+      const used = per.changed() + (chipValue("f-pres") !== "gen") + (chipValue("f-cols") !== "6") + !!chipValue("f-cls") + $("f-drafts").checked + $("f-zero").checked;
+      setFilterState({ count: used, shown: `${posts.length} accounts`, onClear: () => { per.reset(); chipReset("f-pres", "f-cols", "f-cls"); $("f-drafts").checked = $("f-zero").checked = false; draw(); } });
+    }
+
+    $("print-btn").onclick = () => {
+      const { tree, total } = build();
+      const row = (r) => { const b = r.openD + r.debit - r.openC - r.credit; return `<tr><td>${r.tp ? "" : r.a.number}</td><td>${r.a.label}</td><td class="r">${amt(r.openD + r.debit)}</td><td class="r">${amt(r.openC + r.credit)}</td><td class="r">${amt(b > 0 ? b : 0)}</td><td class="r">${amt(b < 0 ? -b : 0)}</td></tr>`; };
+      printPreview("Trial balance", per.label(), `<table><thead><tr><th>Account</th><th>Label</th><th class="r">Debit</th><th class="r">Credit</th><th class="r">Balance D</th><th class="r">Balance C</th></tr></thead>
+        <tbody>${tree.filter((r) => r.lv === 4).map(row).join("")}</tbody><tfoot>${row({ ...total, tp: true, a: { label: "<b>Total</b>" } })}</tfoot></table>`, { pages: 2 });
+    };
+    document.querySelectorAll("[data-lv]").forEach((b) => (b.onclick = () => { level = +b.dataset.lv; document.querySelectorAll("[data-lv]").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+    document.querySelectorAll('[name="f-pres"], [name="f-cols"], [name="f-cls"], #f-drafts, #f-zero').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Chart of accounts · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- FOL-07 · spec: product/docs/I. Comptabilite/1. Gestion du dossier/6. Plan comptable.md -->
+<body data-page="chart">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="grid-card">
+    <div class="toolbar">
+      <div class="btn-group" role="group" aria-label="Tree depth">
+        <button class="btn sm" data-depth="2">Headings</button>
+        <button class="btn sm" data-depth="3">Accounts</button>
+        <button class="btn sm on" data-depth="4">Everything</button>
+      </div>
+      <span class="grow"></span>
+      <span class="muted" style="font-size:12px">CGNC · plan comptable général des entreprises</span>
+      <button class="btn sm" data-demo="Exported to Excel (demo: no file)." id="xls">Excel</button>
+    </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 260px)"><table class="data tree" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Click a sub-account to open it</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter the chart">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Number or label" aria-label="Search accounts" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Class</h3>
+      <div class="fp-chips" id="class-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Accounts</h3>
+      <label class="fp-switch"><span>Only used in entries</span><input type="checkbox" role="switch" id="f-used" /></label>
+      <label class="fp-switch"><span>Only added by the firm</span><input type="checkbox" role="switch" id="f-custom" /></label>
+      <label class="fp-switch"><span>Only with third parties</span><input type="checkbox" role="switch" id="f-tp" /></label>
+      <label class="fp-switch"><span>Show inactive accounts</span><input type="checkbox" role="switch" id="f-inactive" /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const CH = ACC.chart;
+    $("xls").insertAdjacentHTML("afterbegin", icon("export") + " ");
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Folder management › Configuration", title: "Chart of accounts",
+      sub: "CGNC classes 1 to 7, with the folder's own sub-accounts",
+      actions: `<button class="btn primary" id="add-btn">${icon("plus")} New sub-account</button>`,
+    });
+    const classes = CH.filter((a) => a.level === 1);
+    $("class-chips").innerHTML = [["", "All"], ...classes.map((c) => [c.number, `Class ${c.number}`])].map(([v, l], i) =>
+      `<label class="opt"><input type="radio" name="f-class" value="${v}" ${i ? "" : "checked"} /><span>${l}</span></label>`).join("");
+
+    const parentOf = (a) => CH.filter((p) => p.level < a.level && a.number.startsWith(p.number)).pop();
+    const hasKids = (a) => a.level < 4 && CH.some((c) => c.level === a.level + 1 && c.number.startsWith(a.number));
+    const closed = new Set();      // collapsed rows
+    let depth = 4;
+
+    const FLAGS = [
+      ["control", "Control", "Collective account: only reached through third parties, never posted to directly"],
+      ["tp", "Third party", "An entry on this account needs a third party"],
+      ["reconcile", "Lettering", "Entries are matched (lettrage), e.g. invoices against payments"],
+    ];
+    const flagCell = (a) => FLAGS.filter(([k]) => a[k]).map(([, l, t]) => `<span class="badge outline" title="${t}">${l}</span>`).join(" ");
+
+    function visibleRows() {
+      const q = ($("fq").value || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, ""), cls = chipValue("f-class");
+      const leafOk = (a) => (a.active || $("f-inactive").checked) && (!$("f-used").checked || a.used) && (!$("f-custom").checked || a.custom) && (!$("f-tp").checked || a.tp)
+        && (!q || `${a.number} ${a.label}`.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").includes(q));
+      const narrowed = !!q || $("f-used").checked || $("f-custom").checked || $("f-tp").checked;
+      // keep a row if it (or, when narrowed, one of its sub-accounts) passes; ancestors of a kept row stay as context
+      const keep = new Set();
+      CH.forEach((a) => {
+        if (cls && a.number[0] !== cls) return;
+        if (a.level === 4 ? leafOk(a) : !narrowed && (a.active || $("f-inactive").checked)) {
+          keep.add(a.number);
+          for (let p = parentOf(a); p; p = parentOf(p)) keep.add(p.number);
+        }
+      });
+      return { rows: CH.filter((a) => keep.has(a.number) && a.level <= depth
+        && !CH.some((p) => p.level < a.level && a.number.startsWith(p.number) && closed.has(p.number) && !narrowed)), narrowed, matches: CH.filter((a) => a.level === 4 && keep.has(a.number)).length };
+    }
+
+    function draw() {
+      const { rows, narrowed, matches } = visibleRows();
+      const tw = (a) => (hasKids(a) && a.level < depth && !narrowed
+        ? `<button class="tw" data-tw="${a.number}" aria-expanded="${!closed.has(a.number)}" title="${closed.has(a.number) ? "Expand" : "Collapse"}">${icon("chevron")}</button>`
+        : `<span class="tw"></span>`);
+      $("grid").innerHTML = `<thead><tr><th style="width:42%">Account</th><th>Statement line</th><th>Settings</th><th>Used</th><th></th></tr></thead><tbody>${
+        rows.map((a) => `<tr class="lv${a.level} ${a.active ? "" : "inactive"}" data-n="${a.number}">
+          <td><span class="tcell" style="--lv:${a.level - 1}">${tw(a)}<span class="mono n">${a.number}</span><span class="lb">${a.label}</span>${a.custom ? ` <span class="badge" title="Added by the firm for this folder">Firm</span>` : ""}${a.active ? "" : ` <span class="badge outline">Inactive</span>`}</span></td>
+          <td class="muted">${a.level <= 2 ? a.line : ""}</td>
+          <td>${a.level === 4 ? flagCell(a) : ""}</td>
+          <td>${a.level === 4 ? (a.used ? `<span class="badge ok">${icon("check")} Yes</span>` : `<span class="faint">No</span>`) : ""}</td>
+          <td class="num">${a.level === 4 ? `<button class="icon-btn sm" data-open="${a.number}" title="Open">${icon("chevron")}</button>` : ""}</td>
+        </tr>`).join("") || `<tr><td colspan="5" class="empty">No account matches these filters.</td></tr>`}</tbody>`;
+      $("grid").querySelectorAll("[data-tw]").forEach((b) => (b.onclick = (e) => {
+        e.stopPropagation(); const n = b.dataset.tw; closed.has(n) ? closed.delete(n) : closed.add(n); draw();
+      }));
+      $("grid").querySelectorAll("tr[data-n]").forEach((tr) => (tr.onclick = () => {
+        const a = CH.find((x) => x.number === tr.dataset.n);
+        if (a.level === 4) openAccount(a); else if (hasKids(a) && !narrowed) { closed.has(a.number) ? closed.delete(a.number) : closed.add(a.number); draw(); }
+      }));
+      const post = CH.filter((a) => a.level === 4);
+      $("count").textContent = `${matches} of ${post.length} sub-accounts shown · ${post.filter((a) => a.custom).length} added by the firm`;
+      const used = !!$("fq").value + !!chipValue("f-class") + $("f-used").checked + $("f-custom").checked + $("f-tp").checked + $("f-inactive").checked;
+      setFilterState({ count: used, shown: `${matches} of ${post.length} sub-accounts shown`, onClear: () => {
+        $("fq").value = ""; chipReset("f-class"); ["f-used", "f-custom", "f-tp", "f-inactive"].forEach((id) => ($(id).checked = false)); draw();
+      } });
+    }
+
+    // ---------------------------------------------------------------- one sub-account
+    function openAccount(a) {
+      const p3 = parentOf(a), p2 = parentOf(p3), p1 = parentOf(p2);
+      const d = showDrawer(`
+        <div class="form-head">
+          <span class="folder-badge mono" style="font-size:12px">${a.number.slice(0, 4)}</span>
+          <div class="ttl"><h2>${a.label}</h2><div class="muted mono">${a.number}</div></div>
+          <button class="icon-btn" data-close style="margin-left:auto" title="Close">${icon("x")}</button>
+        </div>
+        <div class="body">
+          <div class="section">
+            <div class="breadcrumb" style="margin-bottom:12px">${[p1, p2, p3].map((p) => `<span class="mono">${p.number}</span> ${p.label}`).join(" › ")}</div>
+            <div class="grid-2">
+              <div class="field"><label>Number</label><input class="input mono" value="${a.number}" readonly /><div class="hint">${a.used ? "Can't change: entries use it." : "8 digits, starting with the account it belongs to."}</div></div>
+              <div class="field"><label for="a-label">Label <span class="req">*</span></label><input class="input" id="a-label" value="${a.label.replace(/"/g, "&quot;")}" /></div>
+              <div class="field span-2"><label>Statement line</label><input class="input" value="${a.line}" readonly /><div class="hint">Set by heading ${p2.number}. It decides where the balance goes in the balance sheet or the income statement.</div></div>
+            </div>
+          </div>
+          <div class="section"><div class="section-title"><h3>Settings</h3></div>
+            ${FLAGS.map(([k, l, t]) => `<label class="fp-switch"><span>${l}<span class="hint" style="display:block">${t}</span></span><input type="checkbox" role="switch" ${a[k] ? "checked" : ""} ${a.used && k === "control" ? "disabled" : ""} /></label>`).join("")}
+            <label class="fp-switch"><span>Active<span class="hint" style="display:block">An inactive account keeps its entries but can't be used in new ones</span></span><input type="checkbox" role="switch" ${a.active ? "checked" : ""} /></label>
+          </div>
+          <div class="section">
+            ${a.used
+              ? `<div class="notice">${icon("info")}<span>Entries use this account, so it can't be deleted (CNC opinion no. 24). Make it inactive to stop using it.</span></div>`
+              : `<div class="notice ok">${icon("check")}<span>No entry uses this account yet: it can still be deleted.</span></div>`}
+            ${a.custom ? "" : `<div class="notice" style="margin-top:8px">${icon("info")}<span>This sub-account comes from the firm's model chart. A change here applies to this folder only.</span></div>`}
+          </div>
+        </div>
+        <div class="form-foot">
+          ${a.used ? "" : `<button class="btn danger" data-demo="Deleted (demo: nothing is saved).">${icon("trash")} Delete</button>`}
+          ${a.used ? `<button class="btn" data-demo="Opening the general ledger for ${a.number} (demo).">${icon("ledger")} General ledger</button>` : ""}
+          <span class="grow"></span>
+          <button class="btn" data-close>Cancel</button>
+          <button class="btn primary" data-demo="Saved (demo: nothing is saved)." data-close>Save</button>
+        </div>`);
+    }
+
+    // ---------------------------------------------------------------- new sub-account
+    function newAccount() {
+      const accounts = CH.filter((a) => a.level === 3);
+      const d = showDialog(`
+        <div class="dialog-head"><h2>New sub-account</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <div class="field"><label for="n-par">Belongs to <span class="req">*</span></label>
+            <select class="input" id="n-par">${accounts.map((a) => `<option value="${a.number}" ${a.number === "5141" ? "selected" : ""}>${a.number} · ${a.label}</option>`).join("")}</select></div>
+          <div class="grid-2">
+            <div class="field"><label for="n-num">Number <span class="req">*</span></label><input class="input mono" id="n-num" maxlength="8" inputmode="numeric" /><div id="n-msg"></div></div>
+            <div class="field"><label for="n-lab">Label <span class="req">*</span></label><input class="input" id="n-lab" placeholder="Banque · compte devises" /></div>
+          </div>
+          <div class="hint" id="n-line"></div>
+        </div>
+        <div class="dialog-foot"><button class="btn" data-close>Cancel</button><button class="btn primary" id="n-ok">Create</button></div>`);
+      const par = d.querySelector("#n-par"), num = d.querySelector("#n-num"), msg = d.querySelector("#n-msg");
+      const suggest = () => {
+        const p = par.value, taken = CH.filter((a) => a.level === 4 && a.number.startsWith(p)).map((a) => +a.number);
+        num.value = String(taken.length ? Math.max(...taken) + 1 : +(p + "0000")).padStart(8, "0");
+        d.querySelector("#n-line").textContent = `Statement line: ${parentOf(CH.find((a) => a.number === p)).line}. Settings are copied from the other sub-accounts of ${p}.`;
+        check();
+      };
+      const check = () => {
+        const v = num.value, p = par.value, ok = /^\d{8}$/.test(v) && v.startsWith(p) && !CH.some((a) => a.number === v);
+        msg.className = ok ? "ok-msg" : "err";
+        msg.textContent = !/^\d{8}$/.test(v) ? "8 digits." : !v.startsWith(p) ? `Must start with ${p}.` : CH.some((a) => a.number === v) ? "This number is taken." : "Free.";
+        return ok;
+      };
+      par.onchange = suggest; num.oninput = check; suggest();
+      d.querySelector("#n-ok").onclick = () => {
+        if (!check() || !d.querySelector("#n-lab").value.trim()) return toast("Check the number and the label.");
+        closeDialog(); toast("Sub-account created (demo: nothing is saved).");
+      };
+    }
+
+    document.querySelectorAll("[data-depth]").forEach((b) => (b.onclick = () => {
+      depth = +b.dataset.depth; closed.clear();
+      document.querySelectorAll("[data-depth]").forEach((x) => x.classList.toggle("on", x === b)); draw();
+    }));
+    $("add-btn").onclick = newAccount;
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-class"], #f-used, #f-custom, #f-tp, #f-inactive').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

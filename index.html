@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Design demo · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <style>
+    .wrap { max-width: 980px; margin: 0 auto; padding: 40px 24px; }
+    .cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 20px; }
+    .pg { display: flex; gap: 14px; padding: 16px; text-decoration: none; color: inherit; }
+    .pg:hover { border-color: var(--primary); text-decoration: none; }
+    .pg .ico { width: 40px; height: 40px; border-radius: 10px; background: var(--primary-soft); color: var(--primary-text); display: grid; place-items: center; flex: none; }
+    .pg p { margin: 4px 0 8px; color: var(--muted); font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div style="display:flex;align-items:center;gap:12px">
+      <img class="logo-light" src="assets/brand/svg/fiducompta-logo-light.svg" alt="Fiducompta" style="height:40px">
+      <img class="logo-dark" src="assets/brand/svg/fiducompta-logo-dark.svg" alt="Fiducompta" style="height:40px">
+    </div>
+    <div style="margin-top:18px">
+      <div><h1>Desktop app design demo</h1>
+      <div class="muted">Pages of the accountants' desktop app, as HTML. Design and content only: nothing is saved and no server is called.</div></div>
+    </div>
+    <div class="notice" style="margin-top:18px"><span id="ni"></span><span>All firms, people and companies are made up. The page IDs refer to <b>product/features.md</b>.</span></div>
+    <div class="cards" id="cards"></div>
+  </div>
+  <script>
+    document.getElementById("ni").innerHTML = icon("info");
+    const PAGES = [
+      ["options-list.html", "columns", "Design options: tabs and list card", "Four options for the open-page tabs and the list card used by the Settings pages. Pick one.", "Design"],
+      ["login.html", "key", "Sign in", "Email and password, lockout after failed attempts, forgotten password, language choice.", "ACC-01"],
+      ["dashboard.html", "home", "Dashboard", "The home page after sign-in: key figures, my folders, documents waiting, deadlines. Placeholder content for now.", "GEN-04"],
+      ["folders.html", "folders", "Folders dashboard", "Every client folder: quick filters, column groups, my list, folders I'm responsible for.", "FOL-01 · FOL-02"],
+      ["folder.html?new=1", "plus", "New folder", "The Moroccan client profile: identity, identifiers, tax profile, accounting setup.", "FOL-01"],
+      ["folder.html?code=ATLAS", "folder", "Folder: ATLAS", "An existing folder, with its client app accesses.", "FOL-01 · DOC-01"],
+      ["thirdparties.html", "users", "Third parties", "Customers and suppliers of a folder: ICE and RIB checks, payment terms (law 69-21), accounts.", "FOL-03"],
+      ["fiscalyears.html", "calendar", "Fiscal years", "Years and monthly periods, closing a period or a year, opening the next one.", "FOL-04"],
+      ["autoaccounts.html", "settings", "Automatic accounts", "The accounts the software uses by itself: VAT, third parties, payments, closing.", "FOL-05"],
+      ["journals.html", "ledger", "Journals", "Purchases, sales, bank, cash and other journals, with their numbering.", "FOL-06"],
+      ["chart.html", "layers", "Chart of accounts", "The CGNC chart as a tree, with the folder's own sub-accounts and their settings.", "FOL-07"],
+      ["beneficiaries.html", "user", "Beneficiaries & employees", "People paid by the company, with personal data masked (law 09-08).", "FOL-11"],
+      ["vehicles.html", "layers", "Vehicles", "Company vehicles and the depreciation above the 300,000 MAD ceiling that can't be deducted.", "FOL-12"],
+      ["loans.html", "bank", "Loans & credits", "Loans and leasing, what's left at year end, repayment schedules, check against account 1481.", "FOL-13"],
+      ["documents.html", "doc", "Accounting documents", "The journals to post in, with drafts waiting and bank balances.", "ENT-01"],
+      ["posting.html?j=ACH", "edit", "Posting: purchase invoice", "The posting form with the scanned invoice beside it, VAT lines and the entry it produces.", "ENT-01"],
+      ["posting.html?j=BQ1", "bank", "Posting: bank statement", "Statement lines, matching payments with open invoices, balance check.", "ENT-01"],
+      ["assets.html", "layers", "Fixed assets", "The register, depreciation plans, movements by year for the ETIC, the year's entry.", "ENT-02"],
+      ["cl-loans.html", "calendar", "Long-term loans", "Part of each loan due within a year, disclosed or reclassified.", "ENT-03"],
+      ["cl-reclass.html", "refresh", "Asset / liability reclassification", "Suppliers in debit and customers in credit at the closing date.", "ENT-04"],
+      ["cl-interest.html", "percent", "Interest on accounts", "Interest on the partners' current account, withholding tax, share not deductible.", "ENT-05"],
+      ["cl-fx.html", "globe", "Currency revaluation", "Foreign-currency items at the closing rate, translation differences and provision.", "ENT-06"],
+      ["search.html", "search", "Search entries", "Find entries by amount, label, account, third party or document number.", "CON-01"],
+      ["customers.html", "users", "Customer balances", "Balance per customer, overdue amounts, check against the control account.", "CON-02"],
+      ["suppliers.html", "users", "Supplier balances", "Balance per supplier, overdue amounts, Law 69-21 terms.", "CON-03"],
+      ["trial.html", "columns", "Trial balance", "Balances by account for a period, with or without drafts.", "CON-04"],
+      ["statements.html", "doc", "Financial statements", "Balance sheet, CPC and ESG, with year N-1.", "CON-05"],
+      ["ledger.html", "ledger", "General ledger", "Every line of an account, with running balance and matching.", "CON-06"],
+      ["jprint.html", "export", "Journals (printout)", "Journals by month, numbering gap check, CNC header.", "CON-07"],
+      ["analysis.html", "chart", "Analysis", "Management balances (ESG) and tax add-backs.", "CON-08"],
+      ["worksheets.html", "calc", "Worksheets", "Free worksheets with account formulas.", "CON-09"],
+      ["vat.html", "percent", "VAT returns", "Monthly returns on accrual or cash basis, list of deductions.", "DEC-01"],
+      ["diagnostics.html", "shield", "General diagnostics", "Checks to run before filing VAT or closing the year.", "DIA-01"],
+      ["inbox.html", "inbox", "Incoming documents", "What the client sends: preview, fields, post, reject, split, move to another folder.", "DOC-05"],
+      ["mailfind.html", "message", "Invoices found in email", "Read the shared mailbox and send invoice attachments to their folder. After V1.", "DOC-12"],
+      ["collection.html", "layers", "Collection overview", "The folder's channels, and which clients have sent their documents this month.", "DOC-09"],
+      ["clientcom.html", "message", "Questions for the client", "Unmatched payments and old invoices, asked about in the client's app. After V1.", "COM-01"],
+      ["library.html", "doc", "Document library", "VAT receipts, accounts and certificates, shown to the client or not. After V1.", "COM-02"],
+      ["pnl.html", "chart", "Monthly profit and loss", "Management balances by month against 2025, with a cell calculator. After V1.", "ACT-01"],
+      ["treasury.html", "wallet", "Treasury dashboard", "Cash available and what comes in and goes out, estimated at a date. After V1.", "TRE-03"],
+      ["openitems-c.html", "wallet", "Customer open items", "Unpaid customer invoices by age, matching (lettrage).", "TRE-01"],
+      ["openitems-s.html", "wallet", "Supplier open items", "Unpaid supplier invoices by age, law 69-21 terms and fine estimate.", "TRE-02"],
+      ["reminders.html", "send", "Payment reminders", "Letters to late customers by level, history, texts in French, Arabic and English. After V1.", "TRE-04"],
+      ["payments.html", "bank", "Payments", "Bulk-transfer files for supplier invoices, one format per bank. After V1.", "TRE-05"],
+      ["users.html", "users", "Users", "The firm's accountants and assistants, adding a user, folder roles.", "ACC-02 · ACC-03"],
+      ["roles.html", "shield", "Roles & permissions", "Built-in and custom roles, today's and planned permissions.", "ACC-03"],
+      ["audit.html", "history", "Audit log", "Every change with its author and its old and new values.", "ACC-04"],
+      ["chartsstd.html", "layers", "Standard charts of accounts", "The CGNC and the firm's sector variants that new folders start from, with document tabs and the split view (the chosen list design).", "FOL-08"],
+    ];
+    document.getElementById("cards").innerHTML = PAGES.map(([href, ic, t, d, id]) => `
+      <a class="card pg" href="${href}"><span class="ico">${icon(ic)}</span>
+      <div><h2>${t}</h2><p>${d}</p><span class="tag">${id}</span></div></a>`).join("");
+  </script>
+</body>
+</html>

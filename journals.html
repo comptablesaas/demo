@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Journals · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+</head>
+<!-- FOL-06 · spec: product/docs/I. Comptabilite/1. Gestion du dossier/5. Gestion des journaux.md -->
+<body data-page="journals">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="grid-card">
+      <div class="table-wrap" style="max-height:calc(100vh - 220px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span>Double-click a journal to edit it</span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Filter journals">
+    <section class="fp-sec">
+      <h3>Search</h3>
+      <div class="search-sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="fq" placeholder="Code, name or account" aria-label="Search journals" /></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Type</h3>
+      <div class="fp-chips" role="radiogroup" aria-label="Type" id="type-chips"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Show</h3>
+      <label class="fp-switch"><span>Dormant journals</span><input type="checkbox" role="switch" id="f-dormant" /></label>
+      <label class="fp-switch"><span>Group by type</span><input type="checkbox" role="switch" id="f-group" checked /></label>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    const JN = ACC.journals, TYPES = ACC.journalTypes;
+    const TYPE_HELP = {
+      Purchases: "Supplier invoices and credit notes.", Sales: "Customer invoices and credit notes.",
+      Bank: "One per bank account, linked to its 5141 account and RIB.", Cash: "Cash in hand, linked to a 5161 account.",
+      Miscellaneous: "Payroll, depreciation, VAT settlement and other operations.",
+      Opening: "The opening entry of each year (à-nouveaux).", Closing: "Only the closing entries of a year (CNC opinion no. 24, point 2.3 c).",
+    };
+    /** "YYMMnnn" → the next number of this journal, for December 2026. */
+    const nextNumber = (j) => j.format.replace("YY", "26").replace("MM", "12").replace(/n+/, (m) => String(j.docs + 1).padStart(m.length, "0"));
+
+    $("head").innerHTML = folderPageHead({
+      crumb: "Accounting › Folder management › Configuration", title: "Journals",
+      sub: "every entry goes in a journal, numbered without gaps",
+      actions: `<button class="btn primary" id="add-btn">${icon("plus")} New journal</button>`,
+    });
+    $("type-chips").innerHTML = [["", "All"], ...TYPES.map((t) => [t, t])].map(([v, l], i) =>
+      `<label class="opt"><input type="radio" name="f-type" value="${v}" ${i ? "" : "checked"} /><span>${l}</span></label>`).join("");
+
+    const dash = `<span class="faint">—</span>`;
+    const grid = makeGrid($("grid"), {
+      key: (j) => j.code, sort: "code",
+      groupOrder: TYPES,
+      rowClass: (j) => (j.dormant ? "inactive" : ""),
+      onOpen: (j) => openJournal(j),
+      empty: "No journal matches these filters.",
+      columns: [
+        { key: "code", label: "Code", cls: "code" },
+        { key: "name", label: "Name", render: (j) => `${j.name}${j.dormant ? ` <span class="badge outline">Dormant</span>` : ""}` },
+        { key: "type", label: "Type", hidden: () => $("f-group").checked },
+        { key: "account", label: "Account", cls: "mono", render: (j) => (j.account ? `<span title="${ACC.accountLabel(j.account)}">${j.account}</span>` : dash) },
+        { key: "rib", label: "RIB", cls: "mono", render: (j) => (j.rib ? ribFmt(j.rib) : dash) },
+        { key: "currency", label: "Currency" },
+        { key: "format", label: "Numbering", render: (j) => `<span class="mono">${j.format}</span> <span class="muted">· next ${nextNumber(j)}</span>` },
+        { key: "docs", label: "Documents", num: true },
+        { key: "last", label: "Last document", sort: (j) => j.last.split("/").reverse().join("") },
+        { key: "check", label: "Balance check", sortable: false, render: (j) => (j.balanceCheck ? `<span class="badge ok" title="The balance is checked against the bank statement or the cash count">${icon("check")} On</span>` : dash) },
+      ],
+    });
+
+    function draw() {
+      const q = ($("fq").value || "").toLowerCase(), type = chipValue("f-type");
+      const rows = JN.filter((j) => ($("f-dormant").checked || !j.dormant) && (!type || j.type === type)
+        && (!q || `${j.code} ${j.name} ${j.account}`.toLowerCase().includes(q)));
+      grid.opts.groupBy = $("f-group").checked ? (j) => j.type : null;
+      const list = grid.render(rows);
+      $("count").textContent = `${list.length} journal${list.length === 1 ? "" : "s"} shown · ${JN.length} in the folder`;
+      const used = !!q + !!type + $("f-dormant").checked + !$("f-group").checked;
+      setFilterState({ count: used, shown: `${list.length} of ${JN.length} journals shown`, onClear: () => {
+        $("fq").value = ""; chipReset("f-type"); $("f-dormant").checked = false; $("f-group").checked = true; draw();
+      } });
+    }
+    // ---------------------------------------------------------------- new or edit journal
+    function openJournal(j) {
+      const isNew = !j, used = j && j.docs > 0;
+      j = j || { code: "", name: "", type: "Purchases", account: "", rib: "", currency: "MAD", format: "YYMMnnn", docs: 0, dormant: false, balanceCheck: false };
+      const d = showDialog(`
+        <div class="dialog-head"><h2>${isNew ? "New journal" : `Journal ${j.code}`}</h2><button class="icon-btn" data-close title="Close">${icon("x")}</button></div>
+        <div class="dialog-body">
+          <div class="grid-2">
+            <div class="field"><label for="j-code">Code <span class="req">*</span></label><input class="input mono" id="j-code" value="${j.code}" maxlength="6" ${isNew ? "" : "readonly"} />
+              <div class="hint">${isNew ? "Unique in the folder, up to 6 characters." : "Can't change."}</div></div>
+            <div class="field"><label for="j-name">Name <span class="req">*</span></label><input class="input" id="j-name" value="${j.name}" /></div>
+            <div class="field"><label for="j-type">Type <span class="req">*</span></label>
+              <select class="input" id="j-type" ${used ? "disabled" : ""}>${TYPES.map((t) => `<option ${t === j.type ? "selected" : ""}>${t}</option>`).join("")}</select>
+              <div class="hint" id="j-type-h"></div></div>
+            <div class="field"><label for="j-cur">Currency</label><select class="input" id="j-cur">${["MAD", "EUR", "USD"].map((c) => `<option ${c === j.currency ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+            <div class="field bank-only"><label for="j-acc">Bank or cash account <span class="req">*</span></label><input class="input mono" id="j-acc" list="j-accounts" value="${j.account}" placeholder="51410001" />
+              <datalist id="j-accounts">${ACC.chart.filter((a) => a.level === 4 && a.number.startsWith("51")).map((a) => `<option value="${a.number}">${a.label}</option>`).join("")}</datalist></div>
+            <div class="field bank-only rib-only"><label for="j-rib">RIB</label><input class="input mono" id="j-rib" value="${j.rib}" maxlength="24" placeholder="24 digits" /></div>
+            <div class="field span-2"><label for="j-fmt">Document numbering</label>
+              <div style="display:flex;gap:8px;align-items:center"><input class="input mono" id="j-fmt" value="${j.format}" style="max-width:180px" ${used ? "readonly" : ""} /><span class="muted" id="j-fmt-x"></span></div>
+              <div class="hint">YY year, MM month, n counter. ${used ? "Can't change during the year: entries are already numbered." : "The server gives each entry the next number when it's validated, so there are never gaps or duplicates."}</div></div>
+            <label class="fp-switch span-2 bank-only"><span>Check the balance against the bank statement or cash count</span><input type="checkbox" role="switch" ${j.balanceCheck ? "checked" : ""} /></label>
+            <label class="fp-switch span-2"><span>Dormant: hidden when posting, kept with its entries</span><input type="checkbox" role="switch" ${j.dormant ? "checked" : ""} /></label>
+          </div>
+          ${used ? `<div class="notice">${icon("info")}<span>${j.docs} documents are posted in this journal, so its type can't change and it can't be deleted. Make it dormant instead.</span></div>` : ""}
+        </div>
+        <div class="dialog-foot">
+          ${!isNew && !used ? `<button class="btn danger left" data-demo="Deleted (demo: nothing is saved).">${icon("trash")} Delete</button>` : ""}
+          <button class="btn" data-close>Cancel</button><button class="btn primary" id="j-save">${isNew ? "Create journal" : "Save"}</button></div>`);
+      const type = d.querySelector("#j-type"), fmt = d.querySelector("#j-fmt");
+      const upd = () => {
+        const bank = type.value === "Bank" || type.value === "Cash";
+        d.querySelectorAll(".bank-only").forEach((el) => (el.style.display = bank ? "" : "none"));
+        d.querySelectorAll(".rib-only").forEach((el) => (el.style.display = type.value === "Bank" ? "" : "none"));
+        d.querySelector("#j-type-h").textContent = TYPE_HELP[type.value];
+        d.querySelector("#j-fmt-x").textContent = /n/.test(fmt.value) ? `next: ${nextNumber({ ...j, format: fmt.value })}` : "needs a counter (n)";
+      };
+      type.onchange = upd; fmt.oninput = upd; upd();
+      d.querySelector("#j-save").onclick = () => {
+        if (!d.querySelector("#j-code").value.trim() || !d.querySelector("#j-name").value.trim()) return toast("The code and the name are needed.");
+        closeDialog(); toast(isNew ? "Journal created (demo: nothing is saved)." : "Saved (demo: nothing is saved).");
+      };
+    }
+
+    $("add-btn").onclick = () => openJournal(null);
+    $("fq").oninput = draw;
+    document.querySelectorAll('[name="f-type"], #f-dormant, #f-group').forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+# Horus screenshots: real client data. Never commit them.
+horus screen/
+
+# Editor and OS files
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

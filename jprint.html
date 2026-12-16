@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Journals (printout) · Fiducompta</title>
+  <link rel="icon" type="image/svg+xml" href="assets/brand/svg/fiducompta-icon-light.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/png/fiducompta-icon-light-32.png" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+  <script src="assets/js/data.js"></script>
+  <script src="assets/js/accounting-data.js"></script>
+  <script src="assets/js/ledger-data.js"></script>
+  <script src="assets/js/shell.js"></script>
+  <script src="assets/js/grid.js"></script>
+  <script src="assets/js/consult.js"></script>
+</head>
+<!-- CON-07 · spec: product/docs/I. Comptabilite/3. Consultations comptables/7. Journaux comptables.md -->
+<body data-page="jprint">
+  <main id="page" class="page">
+    <div id="head"></div>
+    <div class="grid-card">
+      <div class="toolbar">
+        <div class="btn-group" role="group" aria-label="View">
+          <button class="btn sm on" data-v="list">Journals</button><button class="btn sm" data-v="central">Centralising journal</button>
+        </div>
+        <span class="grow"></span><span class="muted" id="hint" style="font-size:12px"></span>
+      </div>
+      <div class="table-wrap" style="max-height:calc(100vh - 250px)"><table class="data" id="grid"></table></div>
+      <div class="grid-foot"><span id="count"></span><span class="grow"></span><span id="check"></span></div>
+    </div>
+  </main>
+
+  <template id="page-filters" data-title="Journals to print">
+    <section class="fp-sec">
+      <h3>Periods</h3>
+      <div id="per-box"></div>
+    </section>
+    <section class="fp-sec">
+      <h3>Printout</h3>
+      <label class="fp-switch"><span>Journals with no entries</span><input type="checkbox" role="switch" id="f-empty" /></label>
+      <label class="fp-switch"><span>Dormant journals</span><input type="checkbox" role="switch" id="f-dormant" /></label>
+      <label class="fp-switch"><span>Draft entries (marked as drafts)</span><input type="checkbox" role="switch" id="f-drafts" /></label>
+      <div class="fp-hint">The printed numbers are the validated numbers (CNC opinion no. 24, 2.2 c). Drafts have none.</div>
+    </section>
+  </template>
+
+  <script>
+    mountShell();
+    const $ = (id) => document.getElementById(id);
+    $("head").innerHTML = folderPageHead({ crumb: "Accounting › Consultations › General accounts", title: "Journals", sub: "the livre-journal and the centralising journal, ready to print",
+      actions: `<button class="btn primary" id="print-btn">${icon("doc")} Print selected</button>` });
+    const per = periodPicker($("per-box"), { from: 11, to: 11, onChange: draw });
+    let view = "list";
+    const sel = new Set(["ACH", "VTE", "BQ1"]);
+
+    const inPer = (e) => { const { from, to } = per.value(); return e.journal !== "ANV" ? e.period >= from && e.period <= to : from === 1; };
+    const ents = (code) => LEDGER.entries.filter((e) => e.journal === code && inPer(e) && ($("f-drafts").checked || e.status === "validated"));
+
+    function draw() {
+      const js = ACC.journals.filter((j) => ($("f-dormant").checked || !j.dormant) && ($("f-empty").checked || ents(j.code).length));
+      if (view === "list") {
+        $("hint").textContent = "Tick the journals to print";
+        $("grid").innerHTML = `<thead><tr><th style="width:36px"></th><th>Code</th><th>Name</th><th>Type</th><th class="num">Documents</th><th>First number</th><th>Last number</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead>
+          <tbody>${js.map((j) => {
+            const es = ents(j.code), ok = es.filter((e) => e.num), d = es.reduce((t, e) => t + e.lines.reduce((s, l) => s + l.debit, 0), 0);
+            return `<tr><td><input type="checkbox" data-j="${j.code}" ${sel.has(j.code) ? "checked" : ""} aria-label="Print ${j.code}" /></td><td class="code">${j.code}</td><td>${j.name}</td><td>${j.type}</td><td class="num mono">${es.length}</td>
+              <td class="mono">${ok[0]?.num || ""}</td><td class="mono">${ok[ok.length - 1]?.num || ""}</td><td class="num mono">${mad(d)}</td><td class="num mono">${mad(d)}</td></tr>`;
+          }).join("") || `<tr><td colspan="9" class="empty">No journal has entries in these periods.</td></tr>`}</tbody>`;
+        $("grid").querySelectorAll("[data-j]").forEach((c) => (c.onchange = () => { c.checked ? sel.add(c.dataset.j) : sel.delete(c.dataset.j); draw(); }));
+        // the numbers of each journal follow each other without gaps
+        const gaps = js.filter((j) => {
+          const n = ents(j.code).filter((e) => e.num).map((e) => e.num).sort();
+          return n.some((x, i) => i && x.slice(0, -3) === n[i - 1].slice(0, -3) && +x.slice(-3) !== +n[i - 1].slice(-3) + 1);   // the counter restarts each month
+        });
+        $("check").innerHTML = gaps.length ? `<span class="badge warn">${icon("alert")} Gap in ${gaps.map((j) => j.code).join(", ")}</span>` : `<span class="badge ok">${icon("check")} Numbering without gaps</span>`;
+      } else {
+        // centralising journal: per journal and month, the total per account
+        $("hint").textContent = "Monthly totals per journal and account (CGNC)";
+        const { from, to } = per.value();
+        let body = "", D = 0, C = 0;
+        for (let m = from; m <= to; m++) js.forEach((j) => {
+          const by = {};
+          LEDGER.entries.filter((e) => e.journal === j.code && e.period === m && e.journal !== "ANV" && ($("f-drafts").checked || e.status === "validated"))
+            .forEach((e) => e.lines.forEach((l) => { const r = (by[l.account] = by[l.account] || { d: 0, c: 0 }); r.d += l.debit; r.c += l.credit; }));
+          const rows = Object.entries(by).sort(([a], [b]) => a.localeCompare(b));
+          if (!rows.length) return;
+          const td = rows.reduce((t, [, r]) => t + r.d, 0), tc = rows.reduce((t, [, r]) => t + r.c, 0); D += td; C += tc;
+          body += `<tr class="grp"><td colspan="4">${MONTHS[m - 1]} 2026 · ${j.code} ${j.name}</td></tr>` + rows.map(([a, r]) => `<tr><td class="mono">${a}</td><td>${ACC.accountLabel(a)}</td><td class="num mono">${r.d ? mad(r.d) : ""}</td><td class="num mono">${r.c ? mad(r.c) : ""}</td></tr>`).join("")
+            + `<tr class="st-t"><td></td><td>Total ${j.code}</td><td class="num mono">${mad(td)}</td><td class="num mono">${mad(tc)}</td></tr>`;
+        });
+        $("grid").innerHTML = `<thead><tr><th>Account</th><th>Label</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead><tbody>${body}</tbody><tfoot><tr><td></td><td>Total</td><td class="num mono">${mad(D)}</td><td class="num mono">${mad(C)}</td></tr></tfoot>`;
+        $("grid").classList.add("stmt");
+        $("check").innerHTML = Math.abs(D - C) < 0.01 ? `<span class="badge ok">${icon("check")} Debit = credit</span>` : `<span class="badge warn">Out of balance</span>`;
+      }
+      $("count").textContent = `${js.length} journals · ${per.label()} · ${sel.size} selected`;
+      const used = per.changed() + $("f-empty").checked + $("f-dormant").checked + $("f-drafts").checked;
+      setFilterState({ count: used, shown: `${js.length} journals`, onClear: () => { per.reset(); ["f-empty", "f-dormant", "f-drafts"].forEach((id) => ($(id).checked = false)); draw(); } });
+    }
+
+    $("print-btn").onclick = () => {
+      const code = [...sel][0];
+      if (!code) return toast("Tick at least one journal.");
+      const es = ents(code), j = ACC.journals.find((x) => x.code === code);
+      printPreview(`Journal ${code} · ${j.name}`, per.label(), `<table><thead><tr><th>Number</th><th>Date</th><th>Document</th><th>Account</th><th>Description</th><th class="r">Debit</th><th class="r">Credit</th></tr></thead><tbody>
+        ${es.slice(0, 8).map((e) => e.lines.map((l, i) => `<tr><td>${i ? "" : e.num || "<i>draft</i>"}</td><td>${i ? "" : dmy(e.date)}</td><td>${i ? "" : e.ref}</td><td>${l.account}</td><td>${l.label}</td><td class="r">${l.debit ? mad(l.debit) : ""}</td><td class="r">${l.credit ? mad(l.credit) : ""}</td></tr>`).join("")).join("")}
+        </tbody></table>${es.length > 8 ? `<p style="color:#666">… ${es.length - 8} more documents.</p>` : ""}`, { pages: Math.max(1, Math.ceil(es.length / 8)) * sel.size });
+    };
+    document.querySelectorAll("[data-v]").forEach((b) => (b.onclick = () => { view = b.dataset.v; document.querySelectorAll("[data-v]").forEach((x) => x.classList.toggle("on", x === b)); $("grid").classList.remove("stmt"); draw(); }));
+    document.querySelectorAll("#f-empty, #f-dormant, #f-drafts").forEach((el) => (el.onchange = draw));
+    draw();
+  </script>
+</body>
+</html>
