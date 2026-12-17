@@ -321,8 +321,8 @@ a.mega-link:hover { background: var(--surface-2); text-decoration: none; }
 .fp-foot .btn { margin-left: auto; }
 .fp-foot .btn[disabled] { opacity: .45; cursor: default; }
 /* while filtering, a page's own side panel steps aside so the results keep their width */
-.app.filters-open .page.with-panel { grid-template-columns: minmax(0, 1fr); }
-.app.filters-open .page.with-panel > .panel { display: none; }
+.app.filters-open .with-panel { grid-template-columns: minmax(0, 1fr); }
+.app.filters-open .with-panel > .panel { display: none; }
 
 /* search window (top-bar icon or Ctrl K) */
 .overlay:has(.search-dialog) { place-items: start center; padding-top: 12vh; }
@@ -360,7 +360,7 @@ kbd { font: 11px var(--font); padding: 1px 5px; border: 1px solid var(--border-s
 
 .main { grid-column: 2; overflow: auto; min-height: 0; }
 .page { padding: 20px 24px 28px; }
-.page.with-panel { display: grid; grid-template-columns: 1fr 268px; gap: 20px; align-items: start; }
+.with-panel { display: grid; grid-template-columns: 1fr 268px; gap: 20px; align-items: start; }
 .page-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .page-head .sub { color: var(--muted); margin-top: 2px; }
 .page-head .actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
@@ -657,7 +657,7 @@ table.data td .sub-line { display: block; font-size: 11.5px; color: var(--muted)
   .dash-row.thirds > :last-child { grid-column: 1 / -1; }
   .app { --side-w: 216px; --fp-w: 290px; }
   .mega-cols { columns: 2; }
-  .page.with-panel { grid-template-columns: 1fr 230px; gap: 16px; }
+  .with-panel { grid-template-columns: 1fr 230px; gap: 16px; }
   .page { padding: 16px 18px 24px; }
   .kpi .ico { display: none; }
 }
@@ -1407,3 +1407,33 @@ a.sd-stat:hover, button.sd-stat:hover { border-color: var(--primary); background
 .fo-opt span { color: var(--muted); }
 .fo-opt.off { opacity: .6; }
 @media (max-width: 1300px) { .fo-body { grid-template-columns: 210px minmax(0, 1fr); } }
+/* folder form footer: the remaining required fields, and Create once they are all filled in */
+.fo-left { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0 6px; font: inherit; font-size: 12.5px; color: var(--warning); cursor: pointer; }
+.fo-left:hover { text-decoration: underline; }
+.fo-left svg { width: 15px; height: 15px; }
+.fo-create { animation: fo-in .18s ease-out; }
+@keyframes fo-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- every page in the card design
+   mountShell moves the content of a page that isn't already one card into .doc-card.auto-card. */
+.auto-card { padding: 20px 24px 24px; }
+.auto-card .page-head { padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+.auto-card .grid-card, .auto-card .card { box-shadow: none; border-radius: 12px; }
+/* full-height layouts lose the height of the tabs and the card's padding */
+.auto-card .table-wrap { max-height: calc(100vh - 400px); }
+.auto-card .posting { height: calc(100vh - 266px); }
+.auto-card .split-2 { height: calc(100vh - 293px); }
+.auto-card .inbox { height: calc(100vh - 393px); }
+.auto-card .mail3 { height: calc(100vh - 362px); }
+.auto-card.with-panel { grid-template-columns: minmax(0, 1fr) 268px; }
+.auto-card.with-panel > :first-child { min-width: 0; }
+.cl-main > *, .cl-step { min-width: 0; }
+@media (max-width: 1500px) {
+  .auto-card.with-panel, .auto-card .cl-layout { grid-template-columns: minmax(0, 1fr); }
+  .auto-card.with-panel > .panel { position: static; }
+}
+/* a page that ends with its table: the card fills the window and the table takes the room that is left (as on Folders) */
+.auto-card:has(> .grid-card:last-child) { display: flex; flex-direction: column; height: calc(100vh - 146px); min-height: min-content; }
+.auto-card:has(> .grid-card:last-child) > * { flex: none; }
+.auto-card > .grid-card:last-child { flex: 1 1 auto; min-height: 340px; }
+.auto-card > .grid-card:last-child > .table-wrap { flex: 1 1 auto; min-height: 0; max-height: none; contain: size; }

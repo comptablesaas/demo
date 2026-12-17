@@ -12,7 +12,7 @@
 <!-- FOL-01 · new folder and folder form. Spec: product/docs/III. Parametres/8. Liste des dossiers.md (field list, reviewed 2026-12-16).
      Card design: document tabs, then one card with a compact header, the steps on the left and the form on the right.
      Fields tagged "to discuss" are open questions; "later" ones are after V1. -->
-<body data-page="folder" data-tabs="folders" data-doctabs>
+<body data-page="folder" data-tabs="folders">
   <main id="page" class="page">
     <div class="doc-card fo-card" id="form-card">
       <div class="fo-head" id="form-head"></div>
@@ -21,10 +21,12 @@
         <div class="fo-pane" id="pane-wrap">
           <div id="panes"></div>
           <div class="fo-foot">
-            <button class="btn" id="back-btn"></button>
+            <button class="btn" id="cancel-btn">Cancel</button>
             <span class="grow"></span>
-            <span class="muted" style="font-size:12px">Every change is written to the audit log.</span>
+            <button class="fo-left" id="left-btn"></button>
+            <button class="btn" id="back-btn"></button>
             <button class="btn" id="next-btn"></button>
+            <button class="btn primary fo-create hidden" id="save-btn"></button>
           </div>
         </div>
       </div>
@@ -79,8 +81,7 @@
       <span class="grow"></span>
       ${isNew ? "" : `<button class="icon-btn" data-demo="Would open this folder's history in the audit log." title="History" aria-label="History">${icon("history")}</button>
         <button class="icon-btn" id="more-btn" title="More" aria-label="More actions">${icon("more")}</button>`}
-      <a class="btn" href="folders.html">Cancel</a>
-      <button class="btn primary" id="save-btn">${icon("check")} ${isNew ? "Create folder" : "Save changes"}</button>`;
+`;
 
     // ---------------------------------------------------------------- the steps and their fields
 
@@ -262,23 +263,46 @@
       }).join("") + `<div class="fo-legend"><span><span class="req">*</span> required</span><span><span class="cond">depends</span> required in some cases</span>
         <span><span class="disc" style="margin:0">to discuss</span> open question</span><span><span class="later" style="margin:0">later</span> after V1</span></div>`;
       $("steps").querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => go(+b.dataset.step)));
+      drawFoot();
     }
     function go(i) {
       step = i;
       document.querySelectorAll("[data-pane]").forEach((p) => p.classList.toggle("active", p.dataset.pane === STEPS[i].id));
-      $("back-btn").innerHTML = `${icon("chevron")} Back`;
-      $("back-btn").firstChild && ($("back-btn").querySelector("svg").style.transform = "rotate(180deg)");
-      $("back-btn").disabled = i === 0;
-      const last = i === STEPS.length - 1;
-      $("next-btn").innerHTML = last ? `${icon("check")} ${isNew ? "Create folder" : "Save changes"}` : `Next: ${STEPS[i + 1].title} ${icon("chevron")}`;
-      $("next-btn").className = `btn ${last ? "primary" : ""}`;
       $("pane-wrap").scrollTop = 0;
       drawSteps();
     }
+    // The footer: Cancel, Back, Continue. Create appears only once every required field is filled in
+    // (in edit mode, Save changes appears once something has changed and nothing required is empty).
+    let dirty = false;
+    function drawFoot() {
+      const left = STEPS.reduce((n, s) => n + missing(s.id), 0);
+      const last = step === STEPS.length - 1;
+      const ready = !left && (isNew || dirty);
+      $("back-btn").classList.toggle("hidden", step === 0);
+      $("next-btn").classList.toggle("hidden", last);
+      $("next-btn").className = `btn ${ready ? "" : "primary"} ${last ? "hidden" : ""}`;
+      $("save-btn").classList.toggle("hidden", !ready);
+      const first = STEPS.findIndex((s) => missing(s.id));
+      $("left-btn").classList.toggle("hidden", !left || (!last && first >= step));
+      $("left-btn").innerHTML = `${icon("info")} ${left} required field${left > 1 ? "s" : ""} left`;
+      $("left-btn").title = first >= 0 ? `Go to ${STEPS[first].title}` : "";
+      $("left-btn").onclick = () => first >= 0 && go(first);
+    }
+    $("back-btn").innerHTML = `<span style="display:inline-flex;transform:rotate(180deg)">${icon("chevron")}</span> Back`;
+    $("next-btn").innerHTML = `Continue ${icon("chevron")}`;
+    $("save-btn").innerHTML = `${icon("check")} ${isNew ? "Create folder" : "Save changes"}`;
     $("back-btn").onclick = () => step > 0 && go(step - 1);
-    $("next-btn").onclick = () => (step < STEPS.length - 1 ? go(step + 1) : save());
-    document.addEventListener("input", (e) => e.target.closest("#panes") && drawSteps());
-    document.addEventListener("change", (e) => e.target.closest("#panes") && drawSteps());
+    $("next-btn").onclick = () => step < STEPS.length - 1 && go(step + 1);
+    const changed = (e) => { if (e.target.closest("#panes")) { dirty = true; drawSteps(); } };
+    document.addEventListener("input", changed);
+    document.addEventListener("change", changed);
+    $("cancel-btn").onclick = () => {
+      if (!dirty) return (location.href = "folders.html");
+      const d = showDialog(`
+        <div class="dialog-head"><h2>${isNew ? "Discard this new folder?" : "Discard your changes?"}</h2><button class="icon-btn" data-close>${icon("x")}</button></div>
+        <div class="dialog-body"><p style="margin:0">${isNew ? "The folder isn't created yet: what you typed will be lost." : `Your changes to ${f.name} will be lost.`}</p></div>
+        <div class="dialog-foot"><button class="btn" data-close>Keep editing</button><a class="btn danger" href="folders.html">Discard</a></div>`);
+    };
 
     // ---------------------------------------------------------------- behaviour that depends on other fields
     const TAX = {

@@ -155,14 +155,15 @@ const openHref = (id) => (id === "folder" || id === "posting" ? location.pathnam
 /** Icon of a page in the document tabs. */
 const PAGE_ICONS = { dashboard: "home", folders: "folders", folder: "folder", users: "users", roles: "shield", audit: "history", chartsstd: "layers", chart: "layers", journals: "ledger", vat: "percent", inbox: "inbox", treasury: "wallet" };
 
-/** Document tabs above the page (chosen design, option 3 of options-list.html). Pages opt in with <body data-doctabs>. */
+/** Document tabs above the page (chosen design, option 3 of options-list.html). Every page with data-page has them; <body data-no-doctabs> leaves them out. */
 function renderDocTabs(current, extra) {
   const open = openPageIds(current);
   const after = open.find((id) => id !== current);
   return `<nav class="doc-tabs" aria-label="Open pages">${open.map((id) => {
     const title = id === "folder" ? (extra || "Folder") : PAGE_TITLES[id];
     const on = id === current;
-    return `<a class="doc-tab ${on ? "on" : ""}" href="${openHref(id)}" ${on ? 'aria-current="page"' : ""}>${icon(PAGE_ICONS[id] || "doc")}<span>${title}</span>
+    const ico = PAGE_ICONS[id] || NAV.find((ar) => areaPages(ar).some((p) => p.id === navId(id)))?.icon || "doc";
+    return `<a class="doc-tab ${on ? "on" : ""}" href="${openHref(id)}" ${on ? 'aria-current="page"' : ""}>${icon(ico)}<span>${title}</span>
       <button class="x" title="Close ${title}" aria-label="Close ${title}" data-close-tab="${on ? (after ? openHref(after) : "index.html") : ""}">${icon("x")}</button></a>`;
   }).join("")}</nav>`;
 }
@@ -741,14 +742,27 @@ function mountShell() {
   app.innerHTML = renderSidebar(current, document.body.dataset.tabTitle) + `<div class="main">${renderTopbar()}</div>`
     + (filters ? renderFilterPanel(filters) : "");
   app.querySelector(".main").appendChild(page);
-  if (document.body.hasAttribute("data-doctabs")) {
-    // One frame holds the tabs and the page's card, so a single shadow follows both outlines.
+  if (current && !document.body.hasAttribute("data-no-doctabs")) {
+    // Every page has document tabs and sits in one card (chosen design). One frame holds the tabs and the card,
+    // so a single shadow follows both outlines. A page that is already one card (.doc-card, .split) keeps it;
+    // otherwise its content is moved into a new card, which takes the id "page" so scripts that draw the page
+    // later (closing-op.js) write inside the card.
     const frame = document.createElement("div");
     frame.className = "doc-frame";
     frame.innerHTML = renderDocTabs(current, document.body.dataset.tabTitle);
-    const card = page.firstElementChild;
-    page.insertBefore(frame, card);
-    if (card) frame.appendChild(card);
+    const kids = [...page.children];
+    let card = kids.length === 1 && kids[0].matches(".doc-card, .split") ? kids[0] : null;
+    if (!card) {
+      card = document.createElement("div");
+      card.className = "doc-card auto-card";
+      // layout classes of the page (with-panel) now apply to the card
+      [...page.classList].filter((c) => c !== "page").forEach((c) => { page.classList.remove(c); card.classList.add(c); });
+      kids.forEach((k) => card.appendChild(k));
+      page.id = "page-main";
+      card.id = "page";
+    }
+    page.appendChild(frame);
+    frame.appendChild(card);
     page.querySelectorAll("[data-close-tab]").forEach((b) => (b.onclick = (e) => {
       e.preventDefault(); e.stopPropagation();
       if (b.dataset.closeTab) location.href = b.dataset.closeTab;
