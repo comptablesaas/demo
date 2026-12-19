@@ -1,9 +1,68 @@
-// The desktop app's frame, shared by every page: sidebar (areas that open a full menu, the list of
-// open pages, and at the bottom the messages, notifications, language and theme buttons above the
+// The desktop app's frame, shared by every page: sidebar (areas that open a full menu, and at the bottom the messages, notifications, language and theme buttons above the
 // user's profile), the "island" centred at the top of the page with the folder and fiscal-year
 // pickers, this page's filters and search, the filter panel on the right, and small
 // helpers (icons, menus, dialogs, toasts).
 // A page declares <body data-page="..." data-tabs="..."> and puts its content in <main id="page">.
+
+// ---------------------------------------------------------------- language (demo)
+// The pages are written in English. With French chosen (globe button), assets/js/i18n-fr.js is loaded: a dictionary
+// from English text to French. The text on screen, and the title, aria-label and placeholder attributes, are swapped,
+// including what scripts draw later (menus, dialogs, toasts), so the pages need no change. A text with numbers in it
+// is looked up with {0}, {1}… in their place ("{0} required fields left"). Text not in the dictionary stays English.
+
+const LANG = localStorage.getItem("demo-lang") === "fr" ? "fr" : "en";
+if (LANG === "fr") {
+  document.documentElement.lang = "fr";
+  document.write('<script src="assets/js/i18n-fr.js"><\/script>'); // runs right after this file, before the page
+}
+const I18N_ATTRS = ["title", "aria-label", "placeholder"];
+function trLookup(t) {
+  const dict = window.FR;
+  if (Object.prototype.hasOwnProperty.call(dict, t)) return dict[t];
+  const nums = [];
+  const tpl = t.replace(/\d+(?:[ \u00a0\u202f.,/:]\d+)*/g, (m) => `{${nums.push(m) - 1}}`);
+  if (nums.length && Object.prototype.hasOwnProperty.call(dict, tpl)) return dict[tpl].replace(/\{(\d+)\}/g, (_, i) => nums[i]);
+  return null;
+}
+function trText(s) {
+  if (!window.FR) return null;
+  const t = s.replace(/\s+/g, " ").trim();
+  if (!t || !/[A-Za-z]/.test(t)) return null;
+  const whole = trLookup(t);
+  if (whole !== null || !t.includes(" · ")) return whole;
+  // "Atlas Menuiserie SARL · every movement, account by account": each part on its own (names stay as they are)
+  let any = false;
+  const parts = t.split(" · ").map((p) => { const fr = p && /[A-Za-z]/.test(p) ? trLookup(p) : null; if (fr !== null) any = true; return fr ?? p; });
+  return any ? parts.join(" · ") : null;
+}
+function trNode(n) {
+  const v = n.nodeValue, fr = trText(v);
+  if (fr === null) return;
+  const out = v.match(/^\s*/)[0] + fr + v.match(/\s*$/)[0];
+  if (out !== v) n.nodeValue = out;
+}
+function trAttrs(el) {
+  I18N_ATTRS.forEach((a) => { const v = el.getAttribute(a); if (v) { const fr = trText(v); if (fr !== null && fr !== v) el.setAttribute(a, fr); } });
+  if (el.tagName === "INPUT" && el.readOnly && el.value) { const fr = trText(el.value); if (fr !== null) el.value = fr; }
+}
+const I18N_SKIP = "script, style, textarea, [data-no-i18n]";
+function trTree(root) {
+  if (root.nodeType === 3) { if (!root.parentElement?.closest(I18N_SKIP)) trNode(root); return; }
+  if (root.nodeType !== 1 || root.closest(I18N_SKIP)) return;
+  trAttrs(root);
+  root.querySelectorAll("*").forEach((el) => { if (!el.closest(I18N_SKIP)) trAttrs(el); });
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement.closest(I18N_SKIP)) trNode(n);
+}
+/** Called by i18n-fr.js once the dictionary is loaded: translates the page as it is built, and whatever is drawn later. */
+function startTranslation() {
+  new MutationObserver((muts) => muts.forEach((m) => {
+    if (m.type === "childList") m.addedNodes.forEach(trTree);
+    else if (m.type === "characterData") trTree(m.target);
+    else trAttrs(m.target);
+  })).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: I18N_ATTRS });
+  document.addEventListener("DOMContentLoaded", () => trTree(document.documentElement));
+}
 
 // ---------------------------------------------------------------- theme (applied first, to avoid a flash)
 
@@ -144,7 +203,7 @@ function areaPages(a) {
 /** The menu id a page belongs to: the folder page lives under the Folders dashboard. */
 const navId = (page) => ({ folder: "folders", posting: "documents" })[page] || page;
 
-/** The open pages: the dashboard, the page's data-tabs list, then the current page. Used by the sidebar and the document tabs. */
+/** The open pages: the dashboard, the page's data-tabs list, then the current page. Used by the document tabs. */
 function openPageIds(current) {
   const open = ["dashboard", ...(document.body.dataset.tabs || "").split(",").filter(Boolean)];
   if (!open.includes(current)) open.push(current);
@@ -168,11 +227,8 @@ function renderDocTabs(current, extra) {
   }).join("")}</nav>`;
 }
 
-function renderSidebar(current, extra) {
+function renderSidebar(current) {
   const here = navId(current);
-  const open = openPageIds(current);
-  const hrefOf = openHref;
-  const after = open.find((id) => id !== current); // shown when the current page is closed
   return `
     <aside class="sidebar">
       <a class="brand" href="dashboard.html"><img src="assets/brand/svg/fiducompta-logo-dark.svg" alt="Fiducompta"></a>
@@ -183,16 +239,7 @@ function renderSidebar(current, extra) {
             ${icon(a.icon)}<span>${a.area}</span>${icon("chevron", "chev")}
           </button>`).join("")}
       </nav>
-      <div class="side-label">Open pages</div>
-      <div class="open-pages">
-        ${open.map((id) => {
-          const title = id === "folder" ? (extra || "Folder") : PAGE_TITLES[id];
-          return `<div class="open-page ${id === current ? "active" : ""}">
-            <a href="${hrefOf(id)}">${title}</a>
-            <button class="x" title="Close page" data-close-page="${id === current ? (after ? hrefOf(after) : "index.html") : ""}">${icon("x")}</button>
-          </div>`;
-        }).join("")}
-      </div>
+      <div class="side-spacer"></div>
       ${renderSideTools()}
     </aside>`;
 }
@@ -204,7 +251,7 @@ function renderSideTools() {
     <div class="side-tools" role="toolbar" aria-label="Messages, notifications, language and theme">
       <button class="tool-btn" id="msg-btn" data-panel-btn="messages" aria-expanded="false" title="Client messages: 5 unread">${icon("message")}<span class="count">5</span></button>
       <button class="tool-btn" id="notif-btn" data-panel-btn="notifications" aria-expanded="false" title="Notifications">${icon("bell")}<span class="dot"></span></button>
-      <button class="tool-btn" id="lang-btn" title="Language: English">${icon("globe")}<span class="tag">EN</span></button>
+      <button class="tool-btn" id="lang-btn" title="${LANG === "fr" ? "Language: French" : "Language: English"}">${icon("globe")}<span class="tag" data-no-i18n>${LANG.toUpperCase()}</span></button>
       <button class="tool-btn" id="theme-btn" title="${dark ? "Switch to light theme" : "Switch to dark theme"}">${icon(dark ? "sun" : "moon")}</button>
     </div>
     <button class="side-user" id="user-btn" data-panel-btn="profile" aria-expanded="false" title="Your account">
@@ -581,15 +628,15 @@ function languageMenu(anchor, { highlight = false } = {}) {
   const m = showMenu(anchor, `
     <div class="${highlight ? "highlight" : ""}">
       <div class="label">${icon("globe")} Language</div>
-      <button class="item selected" data-lang="en">English</button>
-      <button class="item" data-lang="fr">Français</button>
+      <button class="item ${LANG === "en" ? "selected" : ""}" data-lang="en" data-no-i18n>English</button>
+      <button class="item ${LANG === "fr" ? "selected" : ""}" data-lang="fr" data-no-i18n>Français</button>
     </div>
     <div class="hint" style="padding:6px 10px 4px">Applies to your account on this computer.</div>`, { width: 230, side: true });
   m.querySelectorAll("[data-lang]").forEach((b) => b.onclick = () => {
     closeMenu();
-    toast(b.dataset.lang === "fr"
-      ? "Here the whole app would switch to French. Not applied in this demo."
-      : "English is already the language.");
+    if (b.dataset.lang === LANG) return;
+    localStorage.setItem("demo-lang", b.dataset.lang);
+    location.reload();
   });
 }
 
@@ -739,7 +786,7 @@ function mountShell() {
   const app = document.createElement("div");
   app.className = "app";
   const filters = document.getElementById("page-filters");
-  app.innerHTML = renderSidebar(current, document.body.dataset.tabTitle) + `<div class="main">${renderTopbar()}</div>`
+  app.innerHTML = renderSidebar(current) + `<div class="main">${renderTopbar()}</div>`
     + (filters ? renderFilterPanel(filters) : "");
   app.querySelector(".main").appendChild(page);
   if (current && !document.body.hasAttribute("data-no-doctabs")) {
@@ -774,10 +821,6 @@ function mountShell() {
   document.title = `${document.body.dataset.tabTitle || PAGE_TITLES[current]} · Fiducompta`;
 
   app.querySelectorAll(".area-btn").forEach((b) => (b.onclick = () => showMega(b.dataset.area)));
-  app.querySelectorAll("[data-close-page]").forEach((b) => (b.onclick = () => {
-    if (b.dataset.closePage) location.href = b.dataset.closePage;
-    else b.closest(".open-page").remove();
-  }));
 
   document.getElementById("user-btn").onclick = profilePanel;
   document.getElementById("folder-picker").onclick = (e) => { e.stopPropagation(); folderMenu(e.currentTarget); };
@@ -800,7 +843,7 @@ function languageHint() {
   const n = document.createElement("div");
   n.className = "demo-note";
   n.innerHTML = `<button class="icon-btn" title="Close">${icon("x")}</button>
-    <b>Language:</b> the globe button at the bottom of the sidebar. French and English are planned; switching is not applied in this demo.
+    <b>Language:</b> the globe button at the bottom of the sidebar. Switch between English and French: every page of the demo is translated.
     <div style="margin-top:8px"><button class="btn sm" id="show-lang">Show me</button></div>`;
   document.body.appendChild(n);
   n.querySelector(".icon-btn").onclick = () => { n.remove(); sessionStorage.setItem("demo-lang-hint", "1"); };

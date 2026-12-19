@@ -132,6 +132,7 @@ a.brand:hover { text-decoration: none; }
 
 /* areas: each opens the area menu */
 .areas { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; }
+.side-spacer { flex: 1; } /* keeps the four buttons and the profile at the bottom (open pages are the document tabs) */
 .home-link { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; margin-bottom: 6px; border-radius: 8px; color: #fff; font-weight: 600; font-size: 13.5px; text-decoration: none; position: relative; }
 .home-link:hover { background: var(--sidebar-hover); text-decoration: none; color: #fff; }
 .home-link.active { background: var(--sidebar-active); }
@@ -145,18 +146,6 @@ a.brand:hover { text-decoration: none; }
 .area-btn.here::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--brand); }
 
 /* open pages: replace the tab bar */
-.side-label { margin: 10px 18px 6px; padding-top: 14px; border-top: 1px solid var(--sidebar-line); font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--sidebar-muted); }
-.open-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 0 10px 12px; }
-.open-page { display: flex; align-items: center; border-radius: 6px; }
-.open-page a { flex: 1; min-width: 0; padding: 8px 0 8px 12px; color: var(--sidebar-text); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.open-page:hover { background: var(--sidebar-hover); }
-.open-page:hover a { color: #fff; }
-.open-page.active { background: var(--sidebar-active); box-shadow: inset 3px 0 0 var(--brand); }
-.open-page.active a { color: #fff; font-weight: 600; }
-.open-page .x { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--sidebar-muted); cursor: pointer; opacity: 0; }
-.open-page:hover .x, .open-page.active .x { opacity: 1; }
-.open-page .x:hover { color: #fff; }
-.open-pages { padding-bottom: 8px; }
 
 /* bottom of the sidebar: four buttons above the signed-in user */
 .side-tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 8px 10px; border-top: 1px solid var(--sidebar-line); }

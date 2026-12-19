@@ -67,16 +67,18 @@
     ].map((t) => `<li><span class="tick">${icon("check")}</span>${t}</li>`).join("");
 
     const langBtn = document.getElementById("lang-btn");
-    langBtn.innerHTML = `${icon("globe")} English ${icon("down")}`;
+    langBtn.innerHTML = `${icon("globe")} <span data-no-i18n>${LANG === "fr" ? "Français" : "English"}</span> ${icon("down")}`;
     langBtn.onclick = (e) => {
       e.stopPropagation();
       const m = showMenu(langBtn, `
         <div class="label">Language</div>
-        <button class="item selected" data-l="en">English</button>
-        <button class="item" data-l="fr">Français</button>`, { align: "right", width: 200 });
+        <button class="item ${LANG === "en" ? "selected" : ""}" data-l="en" data-no-i18n>English</button>
+        <button class="item ${LANG === "fr" ? "selected" : ""}" data-l="fr" data-no-i18n>Français</button>`, { align: "right", width: 200 });
       m.querySelectorAll("[data-l]").forEach((b) => b.onclick = () => {
         closeMenu();
-        toast(b.dataset.l === "fr" ? "The sign-in page would switch to French. Not applied in this demo." : "English is already the language.");
+        if (b.dataset.l === LANG) return;
+        localStorage.setItem("demo-lang", b.dataset.l); // same choice as the globe button in the app
+        location.reload();
       });
     };
 
